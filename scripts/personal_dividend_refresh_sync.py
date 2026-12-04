@@ -273,19 +273,28 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
     fd=os.open(folder/'normalized-inputs.json',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,'w') as f:json.dump({'rows':actual_rows,'documents':actual_docs,'metadata':actual_meta,'records':actual},f,ensure_ascii=False,allow_nan=False)
     if publish:
+        try:
+            collector.check_stage_budget(collector.PUBLISH_RESERVE)
+        except TimeoutError as error:
+            if not retain_previous:raise
+            return retained_basis(adapter,(worker,config,token),stocks,moment,source_failure(error))
         secret=adapter.part4_writer_secret(worker,config)
-        for name,stamp,batch in [('personal_sync_forward_basis',as_of,records),('personal_sync_confirmed_dividends',actual_asof,actual)]:
-            written=adapter.private_rpc(worker,config,token,name,{'p_as_of':stamp,'p_records':batch,'p_writer_secret':secret})
-            if not isinstance(written,dict) or type(written.get('stored')) is not int or written['stored']!=len(codes):
-                raise ValueError('dividend_write_unconfirmed')
-        back=adapter.private_rpc(worker,config,token,'personal_get_part4_v4',{})
-        if not isinstance(back,dict) or not isinstance(back.get('stocks'),list) or len(back['stocks'])!=len(codes):
-            raise ValueError('dividend_readback_mismatch')
-        for field,batch in [('forwardBasis',records),('confirmedBasis',actual)]:
-            expected={r['code']:{k:v for k,v in r.items() if k!='code'} for r in batch}
-            observed={s.get('code'):s.get(field) for s in back['stocks']}
-            canonical=lambda value:json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
-            if canonical(observed)!=canonical(expected):raise ValueError('dividend_readback_mismatch')
+        try:
+            for name,stamp,batch in [('personal_sync_forward_basis',as_of,records),('personal_sync_confirmed_dividends',actual_asof,actual)]:
+                written=adapter.private_rpc(worker,config,token,name,{'p_as_of':stamp,'p_records':batch,'p_writer_secret':secret})
+                if not isinstance(written,dict) or type(written.get('stored')) is not int or written['stored']!=len(codes):
+                    raise ValueError('dividend_write_unconfirmed')
+            back=adapter.private_rpc(worker,config,token,'personal_get_part4_v4',{})
+            if not isinstance(back,dict) or not isinstance(back.get('stocks'),list) or len(back['stocks'])!=len(codes):
+                raise ValueError('dividend_readback_mismatch')
+            for field,batch in [('forwardBasis',records),('confirmedBasis',actual)]:
+                expected={r['code']:{k:v for k,v in r.items() if k!='code'} for r in batch}
+                observed={s.get('code'):s.get(field) for s in back['stocks']}
+                canonical=lambda value:json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+                if canonical(observed)!=canonical(expected):raise ValueError('dividend_readback_mismatch')
+        except Exception as error:
+            from part4_official_announcement_sync import SyncError
+            raise SyncError('forward_rpc_result_unknown') from error
     fc=dict(Counter(r['status'] for r in records));ac=dict(Counter(r['status'] for r in actual))
     usable={r['code'] for r in [*records,*actual] if r.get('status')=='ready'}
     return {'status':'ok','category':'fallback_used' if quarantined else 'complete','quarantinedCount':len(quarantined),'published':publish,'readbackVerified':publish,'coverageComplete':True,'watchlistCount':len(codes),
@@ -301,6 +310,7 @@ def main():
         print(json.dumps(result,ensure_ascii=False));return 0
     except Exception as error:
         raw=getattr(error,'category',str(error) if isinstance(error,ValueError) else '')
-        category=raw if isinstance(raw,str) and re.fullmatch(r'(?:dividend|confirmed|forward_basis|data|hithink|worker|private|auth|hosted)_[a-z_]{1,100}',raw) else 'dividend_refresh_failed'
-        print(json.dumps({'status':'error','category':category,'published':False,'private_payload_not_emitted':True}));return 2
+        category=raw if isinstance(raw,str) and (raw=='forward_rpc_result_unknown' or re.fullmatch(r'(?:dividend|confirmed|forward_basis|data|hithink|worker|private|auth|hosted)_[a-z_]{1,100}',raw)) else 'dividend_refresh_failed'
+        published=None if category=='forward_rpc_result_unknown' else False
+        print(json.dumps({'status':'error','category':category,'published':published,'private_payload_not_emitted':True}));return 2
 if __name__=='__main__':raise SystemExit(main())

@@ -137,7 +137,8 @@ def sanitize_log(value):
         if k in TEXT and (not isinstance(v,str) or not re.fullmatch(TEXT[k],v)):raise ValueError('archive_log_invalid')
         if k in NUMBERS and (type(v) is not int or not 0<=v<=10**12):raise ValueError('archive_log_invalid')
     # Cloud diagnostics never disclose watchlist membership.
-    return {k:v for k,v in value.items() if k!='code'}
+    if value['event']=='forward_content_start':return None
+    return {k:v for k,v in value.items() if k not in {'code','article','phase'}}
 
 def current_status(receipt,state,mirror,now,release):
     from dashboard_refresh_daily import target_slot
@@ -180,7 +181,7 @@ def archive():
         for p in sorted((HOME/'diagnostics').glob('????-??-??.jsonl')):
             if p.is_symlink() or p.stat().st_size>17*1024*1024:raise ValueError('archive_log_invalid')
             values=[sanitize_log(json.loads(line)) for line in p.read_text().splitlines()]
-            data=('\n'.join(json.dumps(v,separators=(',',':')) for v in values)+'\n').encode()
+            data=''.join(json.dumps(v,separators=(',',':'))+'\n' for v in values if v is not None).encode()
             (folder/(p.stem+'.jsonl.gz')).write_bytes(gzip.compress(data,mtime=0))
         # Only positive-schema aggregate status crosses the cloud boundary.
         receipt=json.loads((HOME/'sync-receipt.json').read_text()) if (HOME/'sync-receipt.json').exists() else {}

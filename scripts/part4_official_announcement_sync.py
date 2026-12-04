@@ -174,6 +174,25 @@ def initialize_part4_writer(worker: Any, config: dict[str, str], *, rotate: bool
 
 
 def private_rpc(worker: Any, config: dict[str, str], access_token: str, name: str, body: dict[str, Any]) -> Any:
+    import os
+    if os.environ.get('DASHBOARD_FORWARD_DEADLINE'):
+        from dashboard_private_session import unwrap_rpc
+        # Keep credentials and request bodies off the process argument list.
+
+        headers = [f"apikey: {config['supabaseAnonKey']}", f'Authorization: Bearer {access_token}',
+                   'Accept: application/json', 'Content-Type: application/json']
+        try:
+            with tempfile.NamedTemporaryFile(mode='w') as header_file:
+                header_file.write('\n'.join(headers)+'\n')
+                header_file.flush()
+                response = subprocess.run(['/usr/bin/curl','-q','--silent','--fail','--max-time','55',
+                                           '--proto','=https','--header','@'+header_file.name,
+                                           '--data-binary','@-',f"{config['supabaseUrl']}/rest/v1/rpc/{name}"],
+                                          input=json.dumps(body,allow_nan=False),text=True,capture_output=True,
+                                          timeout=60,check=True)
+            return unwrap_rpc(json.loads(response.stdout))
+        except (subprocess.SubprocessError, ValueError) as error:
+            raise SyncError('private_service_unavailable') from error
     try:
         return worker.private_rpc(config, access_token, name, body)
     except Exception as error:
@@ -219,6 +238,11 @@ def safe_curl_json(url: str) -> dict[str, Any]:
     try:
         last_error: str | None = None
         for attempt in range(1, 6):
+            if os.environ.get('DASHBOARD_FORWARD_DEADLINE') is not None:
+                from personal_public_forward_sync import check_stage_budget, ROUND_RESERVE
+                check_stage_budget(ROUND_RESERVE + (2 ** (attempt - 1) if attempt > 1 else 0))
+            if attempt > 1:
+                time.sleep(2 ** (attempt - 1))
             from dashboard_diagnostics import emit
             from urllib.parse import urlsplit
             import uuid
@@ -267,8 +291,7 @@ def safe_curl_json(url: str) -> dict[str, Any]:
             except (subprocess.TimeoutExpired, json.JSONDecodeError):
                 emit('http_error', **diagnostic, elapsed_ms=int((time.monotonic()-started)*1000))
                 last_error = "transport_or_json"
-            if attempt < 5:
-                time.sleep(2 ** attempt)
+
         raise SyncError("official_notice_transport_failed") from RuntimeError(last_error or "unknown")
     finally:
         target.unlink(missing_ok=True)

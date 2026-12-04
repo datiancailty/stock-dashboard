@@ -6,6 +6,8 @@ from pathlib import Path
 EVENTS={'notice_page_start','notice_page_end','notice_page_error','http_start','http_end','http_error','stage_start','stage_end','stage_error'}
 TEXT={'stage':r'[a-z_]{1,40}','code':r'[0-9]{6}','window_start':r'\d{4}-\d{2}-\d{2}','window_end':r'\d{4}-\d{2}-\d{2}','host':r'[a-z0-9.-]{1,100}','request_id':r'[a-f0-9]{32}'}
 NUMBERS={'page','attempt','elapsed_ms','rows','total_hits','returncode'}
+EVENTS.add('forward_content_start')
+TEXT.update(article=r'AN[0-9]{8,30}',phase=r'initial|deferred')
 
 def emit(event,**fields):
     root=os.environ.get('DASHBOARD_DIAGNOSTICS_DIR')

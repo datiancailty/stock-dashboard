@@ -9,9 +9,11 @@ import argparse,json,os,re,hashlib,stat
 from collections import Counter
 from datetime import datetime,date
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 import public_forward_basis as basis
+from part4_official_announcement_sync import SyncError
 BJ=ZoneInfo('Asia/Shanghai')
 ROOT=Path(__file__).resolve().parents[1]
 EVIDENCE_ROOT=Path.home()/'.hermes/workspace/stock-dashboard-private-runtime'
@@ -28,6 +30,13 @@ def _private_evidence_root():
 
 def collect(stocks,now):
  started_at=datetime.now(BJ).isoformat()
+ # The daily stage has 900s. Leave room for a full curl round (up to
+ # 305s) and the existing last-good readback instead of adding a timeout.
+ retry_start_deadline=monotonic()+540
+ deferred_error=None
+ def check_request_budget():
+  if monotonic()>=retry_start_deadline:
+   raise TimeoutError('forward_collection_budget_exhausted')
  import part4_official_announcement_sync as adapter
  from tempfile import mkdtemp
  root=_private_evidence_root()
@@ -42,6 +51,7 @@ def collect(stocks,now):
  rows=[];pages=None;total=None;seen=set()
  for page in range(1,11):
   params={'reportName':'RPT_SHAREBONUS_DET','columns':'ALL','pageNumber':page,'pageSize':100,'sortColumns':'REPORT_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'WEB','client':'WEB','filter':flt}
+  check_request_budget()
   payload=adapter.safe_curl_json('https://datacenter-web.eastmoney.com/api/data/v1/get?'+urlencode(params))
   save(f'dividends-{page:02}.json',{'request':params,'response':payload})
   result=payload.get('result') or {}
@@ -66,6 +76,7 @@ def collect(stocks,now):
   summary_years=[];interim_years=[];annual_years=[]
   index_total=index_size=None;previous_date=None
   for page in range(1,21):
+   check_request_budget()
    data=adapter.fetch_notice_page(stock['code'],page);index_count+=1
    save(f'index-{stock["code"]}-{page:02}.json',data)
    notices=data.get('list')
@@ -134,12 +145,20 @@ def collect(stocks,now):
                                 'windowComplete':True,'totalHits':index_total,'scannedPages':page,
                                 'latestInterimSummaryYear':max(summary_years),
                                 'latestAnnualReportYear':max(annual_years) if annual_years else None}
- reports=[]
- for item in selected:
+ def fetch_document(item):
+  nonlocal deferred_error
   pieces=[];receipts=[];expected_pages=None;title=None
   for page in range(1,31):
    params={'art_code':item['id'],'client_source':'web','page_index':page}
-   payload=adapter.safe_curl_json('https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode(params))
+   url='https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode(params)
+   check_request_budget()
+   try:payload=adapter.safe_curl_json(url)
+   except SyncError as error:
+    if deferred_error is not None or error.category!='official_notice_transport_failed' or monotonic()>=retry_start_deadline:raise
+    deferred_error=error
+    yield None  # Resume this exact page only after the first pass.
+    check_request_budget()
+    payload=adapter.safe_curl_json(url)
    save(f'notice-{item["id"]}-{page:02}.json',payload)
    data=payload.get('data') or {}
    if (payload.get('success')!=1 or data.get('art_code')!=item['id']
@@ -174,12 +193,21 @@ def collect(stocks,now):
       and len(body_codes)==1 and item['code'] not in body_codes
       and body_codes==set(basis.body_stock_codes(text[:1000]))
       and set(re.findall(r'(?<!\d)(\d{4})年?(?:半年度|中期)报告摘要',text))=={str(item['fiscalYear'])}):
-   excluded_other.append({'code':item['code'],'id':item['id'],'issuerCode':next(iter(body_codes)),
+   yield None,({'code':item['code'],'id':item['id'],'issuerCode':next(iter(body_codes)),
                           'reason':'index_legal_title_and_body_identify_other_issuer',
                           'contentSha256':hashlib.sha256('\n'.join(pieces).encode()).hexdigest(),
                           'collection':doc['collection']})
-   continue
-  reports.append(doc)
+  else:yield doc,None
+ pending=[];results=[None]*len(selected)
+ for i,item in enumerate(selected):
+  document=fetch_document(item)
+  results[i]=next(document)
+  if results[i] is None:pending.append((i,document))
+ for i,document in pending:results[i]=next(document)
+ reports=[]
+ for doc,excluded in results:
+  if excluded is not None:excluded_other.append(excluded)
+  else:reports.append(doc)
  # Excluded subsidiary reports cannot establish the parent's latest-period
  # coverage or make absence of its own summary look like a completed scan.
  for code,coverage in index_coverage.items():

@@ -31,6 +31,7 @@ def offline_collect(mod, indexes=None, contents=None, table=None, now=ASOF):
  def response(url):
   if 'datacenter-web.' in url:return {'success':True,'result':{'data':table,'pages':1,'count':len(table)}}
   params=parse_qs(urlparse(url).query);page=int(params['page_index'][0])
+  if callable(contents):return contents(params['art_code'][0],page)
   return contents[params['art_code'][0]][page-1] if isinstance(contents,dict) else contents[page-1]
  adapter=SimpleNamespace(safe_curl_json=Mock(side_effect=response),fetch_notice_page=Mock(side_effect=indexes))
  root=Mock();root.is_symlink.return_value=False
@@ -48,6 +49,63 @@ class SyncTests(unittest.TestCase):
   self.assertTrue(Path(__file__).with_name('personal_public_forward_sync.py').exists(),'public sync not implemented')
   import personal_public_forward_sync as mod
   self.mod=mod
+ def test_transport_failure_resumes_after_other_documents_without_refetch(self):
+  from part4_official_announcement_sync import SyncError
+  first=report('公司计划不派发现金红利。')
+  second={**first,'id':'AN202608260000000002'}
+  calls=[]
+  def fetch(aid,page):
+   calls.append((aid,page))
+   if aid==first['id']:
+    if page==2 and calls.count((aid,page))==1:raise SyncError('official_notice_transport_failed')
+    return content_page(first,page_size=2,page_index=page,notice_content=f'第{page}页')
+   return content_page(second)
+  (_,docs,meta),_=offline_collect(self.mod,indexes=[index_page([index_note(first),index_note(second)])],contents=fetch)
+  self.assertEqual(calls,[(first['id'],1),(first['id'],2),(second['id'],1),(first['id'],2)])
+  self.assertEqual([d['id'] for d in docs],[first['id'],second['id']])
+  self.assertTrue(meta['coverageComplete'])
+ def test_second_failed_document_aborts_without_a_retry_queue(self):
+  from part4_official_announcement_sync import SyncError
+  doc=report('公司计划不派发现金红利。')
+  docs=[{**doc,'id':f'AN20260826000000000{i}'} for i in range(1,5)]
+  calls=[]
+  def fetch(aid,page):
+   calls.append(aid)
+   raise SyncError('official_notice_transport_failed')
+  with self.assertRaisesRegex(SyncError,'official_notice_transport_failed'):
+   offline_collect(self.mod,indexes=[index_page([index_note(d) for d in docs])],contents=fetch)
+  self.assertEqual(calls,[d['id'] for d in docs[:2]])
+ def test_late_failure_never_starts_a_second_round(self):
+  from part4_official_announcement_sync import SyncError
+  clock=[100.0];calls=[]
+  def fetch(aid,page):
+   clock[0]+=550
+   calls.append(aid)
+   raise SyncError('official_notice_transport_failed')
+  with patch.object(self.mod,'monotonic',lambda:clock[0],create=True),self.assertRaisesRegex(SyncError,'official_notice_transport_failed'):
+   offline_collect(self.mod,contents=fetch)
+  self.assertEqual(len(calls),1)
+ def test_failed_second_pass_never_claims_coverage(self):
+  from part4_official_announcement_sync import SyncError
+  calls=[]
+  def fetch(aid,page):
+   calls.append((aid,page))
+   raise SyncError('official_notice_transport_failed')
+  with self.assertRaisesRegex(SyncError,'official_notice_transport_failed'):
+   offline_collect(self.mod,contents=fetch)
+  self.assertEqual(len(calls),2)
+  self.assertEqual(calls[0],calls[1])
+ def test_local_io_and_semantic_failures_are_not_deferred(self):
+  from part4_official_announcement_sync import SyncError
+  for category in ('official_notice_local_io_failed','forward_basis_public_notice_invalid'):
+   calls=[]
+   def fetch(aid,page):
+    calls.append((aid,page))
+    if category=='official_notice_local_io_failed':raise SyncError(category)
+    return content_page(notice_content='')
+   with self.subTest(category=category),self.assertRaisesRegex((SyncError,ValueError),category):
+    offline_collect(self.mod,contents=fetch)
+   self.assertEqual(len(calls),1)
  def test_dry_run_never_obtains_writer_and_publish_exactly_reads_back(self):
   calls=[];written=[]
   def rpc(w,c,t,name,body):

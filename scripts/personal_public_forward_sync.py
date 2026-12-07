@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from dashboard_private_session import runtime_dir
 import public_forward_basis as basis
 from part4_official_announcement_sync import SyncError
-FORWARD_WORKERS=4
+FORWARD_WORKERS=3
 BJ=ZoneInfo('Asia/Shanghai')
 ROOT=Path(__file__).resolve().parents[1]
 EVIDENCE_ROOT=Path.home()/'.hermes/workspace/stock-dashboard-private-runtime'
@@ -72,7 +72,11 @@ def collect(stocks,now):
   summary_years=[];interim_years=[];annual_years=[]
   index_total=index_size=None;previous_date=None
   for page in range(1,21):
-   data=adapter.fetch_notice_page(stock['code'],page)
+   try:data=adapter.fetch_notice_page(stock['code'],page)
+   except SyncError as error:
+    if error.category not in ('official_notice_transport_failed','official_notice_response_failed'):raise
+    # An incomplete index cannot select documents, even from earlier pages.
+    return None
    save(f'index-{stock["code"]}-{page:02}.json',data)
    notices=data.get('list')
    if not isinstance(notices,list):raise ValueError('forward_basis_public_index_invalid')
@@ -140,12 +144,16 @@ def collect(stocks,now):
                                 'windowComplete':True,'totalHits':index_total,'scannedPages':page,
                                 'latestInterimSummaryYear':max(summary_years),
                                 'latestAnnualReportYear':max(annual_years) if annual_years else None}
-  return stock['code'],latest,coverage,future_rows,other_rows
+  return latest,coverage,future_rows,other_rows
+ skipped=set()
  with ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
-  for code,latest,coverage,future_rows,other_rows in pool.map(scan_index,stocks):
+  for stock,result in zip(stocks,pool.map(scan_index,stocks)):
+   code=stock['code']
+   if result is None:
+    skipped.add(code);continue
+   latest,coverage,future_rows,other_rows=result
    selected.extend(latest);index_coverage[code]=coverage
    index_count+=coverage['scannedPages'];excluded_future+=future_rows;excluded_other.extend(other_rows)
- skipped=set()
  def fetch_document(item):
   pieces=[];receipts=[];expected_pages=None;title=None
   for page in range(1,31):

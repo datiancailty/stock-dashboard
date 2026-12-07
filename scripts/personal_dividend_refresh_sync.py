@@ -5,7 +5,7 @@ Default is dry-run. Unknown forward is never backfilled with actual cash: the
 separate confirmedBasis is selected and labelled by the UI. No AI/MX or trades.
 """
 from __future__ import annotations
-import argparse,json,os,re,stat,tempfile
+import argparse,json,os,re,stat,sys,tempfile
 from pathlib import Path
 from datetime import datetime
 from collections import Counter
@@ -79,31 +79,36 @@ def isolated_forward_records(rows,docs,stocks,as_of):
         records.extend(batch)
     return records,quarantined
 
-def source_failure(error):
+def _source_failure_categories(error):
     """Only acquisition/response failures qualify; never local I/O/auth/writes."""
     import subprocess
-    from dashboard_refresh_health import error_category
-    if isinstance(error,(TimeoutError,subprocess.TimeoutExpired)):return 'timeout'
-    if isinstance(error,json.JSONDecodeError):return 'invalid_data'
+    if isinstance(error,(TimeoutError,subprocess.TimeoutExpired)):return 'timeout','timeout'
+    if isinstance(error,json.JSONDecodeError):return 'json_decode_error','invalid_data'
     raw=getattr(error,'category',str(error) if isinstance(error,ValueError) else None)
-    if not isinstance(raw,str) or not re.fullmatch('[a-z_]{1,119}',raw):return None
-    if raw in {'official_notice_transport_failed','official_notice_response_failed','official_notice_response_shape_invalid'}:
-        return 'provider_failed'
+    if type(raw) is not str:return None
+    if raw in {'official_notice_transport_failed','official_notice_response_failed','official_notice_response_shape_invalid',
+               'forward_basis_public_provider_failed','confirmed_public_provider_failed'}:
+        return raw,'provider_failed'
     # Exact reviewed availability/response/coverage failures only. Categories
     # that also encode identity/date/title conflicts (e.g. notice_incomplete,
     # notice_pages_invalid, index_invalid, coverage_incomplete) stay strict.
     if raw in {
         'dividend_forward_scan_incomplete','dividend_actual_scan_incomplete',
-        'forward_basis_public_provider_failed','forward_basis_public_pagination_invalid',
+        'forward_basis_public_pagination_invalid',
         'forward_basis_public_page_incomplete','forward_basis_public_index_metadata_invalid',
         'forward_basis_public_index_page_incomplete','forward_basis_public_report_coverage_incomplete',
-        'forward_basis_public_annual_coverage_incomplete','confirmed_public_provider_failed',
+        'forward_basis_public_annual_coverage_incomplete',
         'confirmed_public_pagination_incomplete','confirmed_public_payment_source_invalid',
         'confirmed_public_payment_pagination_incomplete','confirmed_public_index_incomplete',
         'confirmed_public_index_window_incomplete',
     }:
-        return error_category(raw)
+        return raw,'invalid_data'
     return None
+
+
+def source_failure(error):
+    categories=_source_failure_categories(error)
+    return categories[1] if categories else None
 
 
 def missing_forward(as_of,reason):
@@ -182,9 +187,20 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
         if not isinstance(actual_meta,dict) or not isinstance(actual_meta.get('confirmedCoverage'),dict) or actual_meta['confirmedCoverage'].get('complete') is not True:
             raise ValueError('dividend_actual_scan_incomplete')
     except Exception as error:
-        category=source_failure(error)
-        if not retain_previous or category is None:raise
-        return retained_basis(adapter,(worker,config,token),stocks,moment,category)
+        categories=_source_failure_categories(error)
+        if not retain_previous or categories is None:raise
+        raw,mapped=categories
+        result=retained_basis(adapter,(worker,config,token),stocks,moment,mapped)
+        line=f'[forward] retained_fallback raw={raw} category={mapped}'
+        print(line,file=sys.stderr,flush=True)
+        # The parent captures child stderr. This is the Actions run summary,
+        # not the raw job log; append only the same reviewed diagnostic.
+        summary=os.environ.get('GITHUB_STEP_SUMMARY')
+        if os.environ.get('GITHUB_ACTIONS')=='true' and summary:
+            try:
+                with open(summary,'a',encoding='utf-8') as stream:print(line,file=stream)
+            except (OSError,ValueError):pass  # Summary availability cannot change retention.
+        return result
     # One observation boundary for both scans, even if collection crosses midnight.
     as_of=moment.isoformat(timespec='seconds')
     records,quarantined=isolated_forward_records(rows,docs,fresh,as_of) if fresh else ([],[])

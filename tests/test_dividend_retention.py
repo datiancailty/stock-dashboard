@@ -139,6 +139,50 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(before, stored())
         self.assertEqual(a.private_rpc.call_count, 1)
         a.part4_writer_secret.assert_not_called(); cash.assert_not_called()
+    def test_verified_retention_appends_only_reviewed_categories_to_actions_summary(self):
+        from contextlib import redirect_stderr
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import subprocess
+        cases = [(TimeoutError('secret URL'), 'timeout', 'timeout'),
+                 (subprocess.TimeoutExpired(['secret command'], 10), 'timeout', 'timeout'),
+                 (json.JSONDecodeError('secret body', 'secret', 0), 'json_decode_error', 'invalid_data'),
+                 (ValueError('confirmed_public_provider_failed'), 'confirmed_public_provider_failed', 'provider_failed'),
+                 (ValueError('dividend_actual_scan_incomplete'), 'dividend_actual_scan_incomplete', 'invalid_data')]
+        with TemporaryDirectory() as folder:
+            summary = Path(folder) / 'summary'
+            for error, raw, mapped in cases:
+                summary.write_text('existing\n'); stderr = io.StringIO()
+                with self.subTest(raw=raw), patch.dict(m.os.environ, GITHUB_ACTIONS='true', GITHUB_STEP_SUMMARY=str(summary)), redirect_stderr(stderr):
+                    out = m.sync(adapter=self.adapter(), now=NOW, retain_previous=True, collect_forward=Mock(side_effect=error))
+                    line = f'[forward] retained_fallback raw={raw} category={mapped}\n'
+                    self.assertEqual(stderr.getvalue(), line)
+                    self.assertEqual(summary.read_text(), 'existing\n' + line)
+                    self.assertEqual(out['category'], mapped)
+
+    def test_summary_is_actions_only_and_best_effort(self):
+        from contextlib import redirect_stderr
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            summary = Path(folder) / 'summary'
+            for actions, path in [('false', summary), ('true', Path(folder))]:
+                with patch.dict(m.os.environ, GITHUB_ACTIONS=actions, GITHUB_STEP_SUMMARY=str(path)), redirect_stderr(io.StringIO()) as stderr:
+                    out = m.sync(adapter=self.adapter(), now=NOW, retain_previous=True, collect_forward=Mock(side_effect=TimeoutError()))
+                self.assertTrue(out['retainedPrevious'])
+                self.assertEqual(stderr.getvalue(), '[forward] retained_fallback raw=timeout category=timeout\n')
+                self.assertFalse(summary.exists())
+
+    def test_unreviewed_error_or_unverified_retention_emits_nothing(self):
+        from contextlib import redirect_stderr
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile() as summary, patch.dict(m.os.environ, GITHUB_ACTIONS='true', GITHUB_STEP_SUMMARY=summary.name):
+            for error in (ValueError('confirmed_public_provider_failed_secret'), ValueError('confirmed_public_provider_failed\nsecret'), TimeoutError()):
+                with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(ValueError):
+                    m.sync(adapter=self.adapter({}), now=NOW, retain_previous=True, collect_forward=Mock(side_effect=error))
+                self.assertEqual(stderr.getvalue(), '')
+            self.assertEqual(summary.read(), b'')
+
     def test_public_transport_and_response_failures_retain_without_writers(self):
         import part4_official_announcement_sync as real
         errors = [real.SyncError('official_notice_transport_failed'),

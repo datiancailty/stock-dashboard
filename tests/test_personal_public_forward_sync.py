@@ -90,11 +90,12 @@ class SyncTests(unittest.TestCase):
    with self.subTest(body=body),patch.object(adapter.subprocess,'run',return_value=SimpleNamespace(returncode=0)),patch.object(Path,'read_text',return_value=body),patch.object(adapter.time,'sleep'):
     with self.assertRaisesRegex(adapter.SyncError,'official_notice_response_shape_invalid'):
      adapter.safe_curl_json('https://example.invalid/')
- def test_four_index_scans_and_documents_overlap_but_merge_in_input_order(self):
-  codes=['600003','600001','600004','600002']
+ def test_three_index_scans_and_documents_overlap_but_merge_in_input_order(self):
+  self.assertEqual(self.mod.FORWARD_WORKERS,3)
+  codes=['600003','600001','600002']
   stocks=[{'code':c,'name':'合成甲'} for c in codes]
   table=[{**row(),'SECURITY_CODE':c,'SECUCODE':c+'.SH'} for c in codes]
-  indexes=Barrier(4,timeout=5);documents=Barrier(4,timeout=5);last=Event()
+  indexes=Barrier(3,timeout=5);documents=Barrier(3,timeout=5);last=Event()
   def index(code,page):
    indexes.wait()
    return index_page([{**index_note(),'art_code':'AN202608'+code,'codes':[{'stock_code':code}]}])
@@ -106,7 +107,56 @@ class SyncTests(unittest.TestCase):
   (rows,docs,meta),_=offline_collect(self.mod,indexes=index,contents=fetch,stocks=stocks,table=table)
   self.assertEqual([d['code'] for d in docs],codes)
   self.assertEqual(list(meta['indexCoverage']),codes)
-  self.assertEqual((meta['indexPages'],meta['reportDocuments']),(4,4))
+  self.assertEqual((meta['indexPages'],meta['reportDocuments']),(3,3))
+ def test_incomplete_index_discards_stock_before_document_fetch(self):
+  stocks=[*STOCKS,{'code':'600001','name':'合成乙'}]
+  other={**index_note(),'art_code':'AN202608260000000030','codes':[{'stock_code':'600001'}]}
+  for category,failed_page in [('official_notice_transport_failed',1),('official_notice_response_failed',2)]:
+   with self.subTest(category=category):
+    def index(code,page):
+     if code=='600000':return index_page()
+     if page==failed_page:raise self.mod.SyncError(category)
+     return index_page([other],page_size=1,total_hits=2)
+    (rows,docs,meta),adapter=offline_collect(self.mod,indexes=index,stocks=stocks,
+      table=[row(),{**row(),'SECURITY_CODE':'600001','SECUCODE':'600001.SH'}])
+    self.assertEqual(([r['SECURITY_CODE'] for r in rows],[d['code'] for d in docs]),(['600000'],['600000']))
+    self.assertEqual((meta['skippedCodes'],list(meta['indexCoverage'])),(['600001'],['600000']))
+    self.assertEqual(adapter.safe_curl_json.call_count,2) # table and healthy document only
+ def test_partial_index_mixed_publish_retains_only_failed_stock(self):
+  import tempfile
+  import personal_dividend_refresh_sync as refresh
+  from test_confirmed_dividend_basis import coverage
+  from test_dividend_retention import NOW,stored
+  stocks=[*STOCKS,{'code':'600001','name':'合成乙'}];stamp=NOW.isoformat()
+  old=stored()['stocks'][0]['forwardBasis']
+  state={'600000':{},'600001':{'forwardBasis':copy.deepcopy(old)}}
+  def index(code,page):
+   if code=='600000':return index_page()
+   if page==2:raise self.mod.SyncError('official_notice_response_failed')
+   return index_page([{**index_note(),'codes':[{'stock_code':code}]}],page_size=1,total_hits=2)
+  def forward(watchlist,moment):
+   return offline_collect(self.mod,indexes=index,stocks=watchlist,now=moment.isoformat(),
+     table=[row(),{**row(),'SECURITY_CODE':'600001','SECUCODE':'600001.SH'}])[0]
+  def rpc(w,c,t,name,body):
+   if name=='personal_get_part4_v4':return {'stocks':[{'code':code,**copy.deepcopy(values)} for code,values in state.items()]}
+   field={'personal_sync_forward_basis':'forwardBasis','personal_sync_confirmed_dividends':'confirmedBasis'}[name]
+   for record in body['p_records']:state[record['code']][field]={k:v for k,v in record.items() if k!='code'}
+   return {'stored':len(body['p_records'])}
+  bridge=Mock();bridge.load_private_session.return_value=(None,{},'synthetic')
+  bridge.private_watchlist.return_value=[SimpleNamespace(**s) for s in stocks];bridge.private_rpc.side_effect=rpc
+  actual=Mock(return_value=([],[],{'asOf':stamp,'confirmedCoverage':dict(coverage([],stamp),codes=list(state))}))
+  with tempfile.TemporaryDirectory() as folder:
+   out=refresh.sync(adapter=bridge,publish=True,now=NOW,collect_forward=forward,collect_actual=actual,evidence_root=Path(folder).resolve())
+  self.assertEqual((out['skippedCount'],out['category'],out['readbackVerified']),(1,'fallback_used',True))
+  self.assertEqual(state['600001']['forwardBasis'],old)
+  self.assertEqual((state['600000']['forwardBasis']['status'],state['600000']['forwardBasis']['asOf']),('ready',stamp))
+  self.assertTrue(all(s['confirmedBasis']['asOf']==stamp for s in state.values()))
+  self.assertEqual([c.args[3] for c in bridge.private_rpc.call_args_list],
+                   ['personal_get_part4_v4','personal_sync_forward_basis','personal_sync_confirmed_dividends','personal_get_part4_v4'])
+ def test_index_shape_and_local_io_errors_propagate(self):
+  for category in ('official_notice_response_shape_invalid','official_notice_local_io_failed'):
+   with self.subTest(category=category),self.assertRaisesRegex(self.mod.SyncError,category):
+    offline_collect(self.mod,indexes=[self.mod.SyncError(category)])
  def test_retryable_failures_share_one_retry_per_page(self):
   from part4_official_announcement_sync import SyncError
   own=index_note();other={**own,'art_code':'AN202608260000000030','codes':[{'stock_code':'000002'}]}

@@ -147,9 +147,11 @@ def run_once(*,state_dir=None,refresh_fn=None,publish=False,automatic=False,now=
   stages=result.get('stages',{})
   ok=(result.get('status')=='ok' and result.get('published') is True and isinstance(stages,dict)
       and set(stages)==set(STAGES) and all(isinstance(stages[k],dict) and stages[k].get('status')=='ok' and stages[k].get('published') is True for k in STAGES))
+  if ok and stages['forward'].get('skippedCount',0):
+   ok=all(s.get('readbackVerified') is True for s in stages.values())
   if not ok:result={**result,'status':'error','published':False}
   state.update(lastStatus='ok' if ok else 'error',finishedAt=datetime.now(BJ).isoformat(timespec='seconds'),result=result)
-  if ok:state['successfulDate']=target_slot(now)
+  if ok and stages['forward'].get('skippedCount',0)==0:state['successfulDate']=target_slot(now)
   save_state(path,state)
   return result
  finally:os.close(fd)

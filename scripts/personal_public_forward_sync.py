@@ -156,6 +156,7 @@ def collect(stocks,now):
                                 'windowComplete':True,'totalHits':index_total,'scannedPages':page,
                                 'latestInterimSummaryYear':max(summary_years),
                                 'latestAnnualReportYear':max(annual_years) if annual_years else None}
+ skipped=set()
  next_content_at=0
  def fetch_content(url,item,page,phase):
   nonlocal next_content_at
@@ -171,24 +172,38 @@ def collect(stocks,now):
   for page in range(1,31):
    params={'art_code':item['id'],'client_source':'web','page_index':page}
    url='https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode(params)
-   try:payload=fetch_content(url,item,page,'initial')
-   except SyncError as error:
-    if deferred_error is not None or error.category!='official_notice_transport_failed' or monotonic()>=retry_start_deadline:raise
-    deferred_error=error
-    yield None  # Resume this exact page only after the first pass.
-    payload=fetch_content(url,item,page,'deferred')
-   save(f'notice-{item["id"]}-{page:02}.json',payload)
-   data=payload.get('data') or {}
-   if (payload.get('success')!=1 or data.get('art_code')!=item['id']
-       or item['code'] not in {s.get('stock') for s in data.get('security',[]) if isinstance(s,dict)}
-       or str(data.get('notice_date',''))[:10]!=item['date'] or not isinstance(data.get('notice_content'),str) or not data['notice_content']):
-    raise ValueError('forward_basis_public_notice_invalid')
-   if page==1:expected_pages=data.get('page_size');title=data.get('notice_title')
-   if (type(expected_pages) is not int or not 1<=expected_pages<=30
-       or type(data.get('page_size')) is not int or data['page_size']!=expected_pages
-       or data.get('notice_title')!=title or basis.compact(title)!=basis.compact(item['title'])
-       or ('page_index' in data and (type(data['page_index']) is not int or data['page_index']!=page))):
-    raise ValueError('forward_basis_public_notice_pages_invalid')
+   for empty_retry in (False,True):
+    try:payload=fetch_content(url,item,page,'empty_retry' if empty_retry else 'initial')
+    except SyncError as error:
+     if error.category!='official_notice_transport_failed':raise
+     check_request_budget()
+     if not empty_retry and deferred_error is None and monotonic()<retry_start_deadline:
+      deferred_error=error
+      yield None  # Resume this exact page only after the first pass.
+      try:payload=fetch_content(url,item,page,'deferred')
+      except SyncError as retry_error:
+       if retry_error.category!='official_notice_transport_failed':raise
+       check_request_budget()
+       skipped.add(item['code']);yield None,None;return
+     else:
+      skipped.add(item['code']);yield None,None;return
+    suffix='-retry' if empty_retry else ''
+    save(f'notice-{item["id"]}-{page:02}{suffix}.json',payload)
+    data=payload.get('data') or {}
+    if (payload.get('success')!=1 or data.get('art_code')!=item['id']
+        or item['code'] not in {s.get('stock') for s in data.get('security',[]) if isinstance(s,dict)}
+        or str(data.get('notice_date',''))[:10]!=item['date'] or not isinstance(data.get('notice_content'),str)):
+     raise ValueError('forward_basis_public_notice_invalid')
+    if expected_pages is None:expected_pages=data.get('page_size');title=data.get('notice_title')
+    if (type(expected_pages) is not int or not 1<=expected_pages<=30
+        or type(data.get('page_size')) is not int or data['page_size']!=expected_pages
+        or data.get('notice_title')!=title or basis.compact(title)!=basis.compact(item['title'])
+        or ('page_index' in data and (type(data['page_index']) is not int or data['page_index']!=page))):
+     raise ValueError('forward_basis_public_notice_pages_invalid')
+    if data['notice_content'].strip():break
+   else:
+    check_request_budget()
+    skipped.add(item['code']);yield None,None;return
    if data['notice_content'] in pieces:raise ValueError('forward_basis_public_notice_page_repeated')
    pieces.append(data['notice_content'])
    receipts.append({'requestedPage':page,'responsePage':data.get('page_index'),'artCode':data['art_code'],
@@ -216,23 +231,28 @@ def collect(stocks,now):
                           'contentSha256':hashlib.sha256('\n'.join(pieces).encode()).hexdigest(),
                           'collection':doc['collection']})
   else:yield doc,None
- pending=[];results=[None]*len(selected)
+ pending=[];results=[(None,None)]*len(selected)
  for i,item in enumerate(selected):
+  if item['code'] in skipped:continue
   document=fetch_document(item)
   results[i]=next(document)
   if results[i] is None:pending.append((i,document))
- for i,document in pending:results[i]=next(document)
+ for i,document in pending:
+  results[i]=(None,None) if selected[i]['code'] in skipped else next(document)
  reports=[]
  for doc,excluded in results:
   if excluded is not None:excluded_other.append(excluded)
-  else:reports.append(doc)
+  elif doc is not None and doc['code'] not in skipped:reports.append(doc)
+ rows=[row for row in rows if basis.table_row_code(row) not in skipped]
  # Excluded subsidiary reports cannot establish the parent's latest-period
  # coverage or make absence of its own summary look like a completed scan.
  for code,coverage in index_coverage.items():
+  if code in skipped:continue
   if not any(d['code']==code and d['fiscalYear']==coverage['latestInterimSummaryYear']
              and re.search(r'(?:半年度|中期)报告摘要',basis.compact(d['title'])) for d in reports):
    raise ValueError('forward_basis_public_report_coverage_incomplete')
- metadata={'startedAt':started_at,'completedAt':datetime.now(BJ).isoformat(),
+ # Complete for every non-skipped code; skips are not fresh observations.
+ metadata={'skippedCodes':sorted(skipped),'startedAt':started_at,'completedAt':datetime.now(BJ).isoformat(),
            'excludedOtherIssuerIndexRows':len(excluded_other),'excludedOtherIssuerNotices':excluded_other,
            'sourceCoverage':{'tableReportDateFrom':cutoff.isoformat(),'asOf':now.isoformat(),
                              'securityCount':len(codes),'dividendPagesComplete':True,'indexWindowComplete':True},
@@ -375,7 +395,8 @@ def run(adapter,*,publish=False,now=None,collect_fn=None):
  stocks=[{'code':s.code,'name':s.name} for s in adapter.private_watchlist(worker,config,token)]
  started=now or datetime.now(BJ)
  rows,reports,meta=(collect_fn or collect)(stocks,started)
- if not isinstance(meta,dict) or meta.get('coverageComplete') is not True:raise ValueError('forward_basis_public_coverage_incomplete')
+ if not isinstance(meta,dict) or meta.get('coverageComplete') is not True or meta.get('skippedCodes'):
+  raise ValueError('forward_basis_public_coverage_incomplete')
  as_of=(now or datetime.now(BJ)).isoformat(timespec='seconds')
  records=basis.build_records(rows,reports,stocks,as_of)
  if publish:

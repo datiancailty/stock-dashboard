@@ -67,6 +67,10 @@ def run_stage(name,args,publish):
    if old.tzinfo is None or old>datetime.now(BJ):raise ValueError()
   out={'status':'skipped' if retained else 'ok' if ok else 'error','category':category,'published':None if category=='forward_rpc_result_unknown' else published}
   if retained:out.update(retainedPrevious=True,retainedAsOf=stamp)
+  if name=='forward' and 'skippedCount' in payload:
+   skipped=payload['skippedCount']
+   if type(skipped) is not int or not 0<=skipped<=50:raise ValueError()
+   out['skippedCount']=skipped
   if 'readbackVerified' in payload or 'verified' in payload:
    out['readbackVerified']=payload.get('readbackVerified') is True or payload.get('verified') is True
   source=payload.get('source')
@@ -111,7 +115,9 @@ def run_refresh(publish=False,health_reporter=None,stage_callback=None):
   if health_reporter is not None:health_reporter.stage(name,stages[name])
  complete=all(s['status']=='ok' for s in stages.values())
  published=publish and complete and all(s.get('published') is True for s in stages.values())
- health_ok=health_reporter.finish(complete and published) if health_reporter is not None else None
+ if publish and stages['forward'].get('skippedCount',0) and not all(s.get('readbackVerified') is True for s in stages.values()):
+  published=False
+ health_ok=health_reporter.finish(published and stages['forward'].get('skippedCount',0)==0) if health_reporter is not None else None
  return {'status':'ok' if complete and (not publish or published) and health_ok is not False else 'error','dryRun':not publish,'published':published,'stages':stages,'healthPublished':health_ok,'aiInvoked':False,'profileChanged':False}
 
 def main():

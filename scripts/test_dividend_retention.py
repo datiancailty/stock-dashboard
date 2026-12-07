@@ -48,6 +48,84 @@ class RetentionTests(unittest.TestCase):
         a.private_rpc = Mock(side_effect=rpc)
         return a
 
+    def test_all_forward_skipped_still_refreshes_confirmed_and_reports_skip_count(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from test_confirmed_dividend_basis import coverage
+        from test_personal_public_forward_sync import offline_collect, content_page
+        stamp=NOW.isoformat()
+        def empty_report(stocks,moment):
+            with patch.object(m.collector,'sleep'):
+                batch,_=offline_collect(m.collector,contents=[content_page(notice_content=' ')],
+                                        stocks=stocks,now=moment.isoformat())
+            return batch
+        for old in (stored()['stocks'][0]['forwardBasis'],None):
+            state={'code':'600000','forwardBasis':old}; a=self.adapter()
+            a.part4_writer_secret=Mock(return_value='synthetic')
+            def rpc(w,c,t,name,body):
+                if name=='personal_get_part4_v4':return {'stocks':[copy.deepcopy(state)]}
+                field={'personal_sync_forward_basis':'forwardBasis','personal_sync_confirmed_dividends':'confirmedBasis'}[name]
+                state[field]={k:v for k,v in body['p_records'][0].items() if k!='code'}
+                return {'stored':1}
+            a.private_rpc.side_effect=rpc
+            with TemporaryDirectory() as folder:
+                out=m.sync(adapter=a,now=NOW,publish=True,evidence_root=Path(folder).resolve(),
+                    collect_forward=empty_report,
+                    collect_actual=Mock(return_value=([],[],{'asOf':stamp,'confirmedCoverage':coverage([],stamp)})))
+            self.assertEqual(out['skippedCount'],out['watchlistCount']); self.assertNotEqual(out['category'],'complete')
+            self.assertTrue(out['published'] and out['readbackVerified'])
+            self.assertEqual((state['confirmedBasis']['status'],state['confirmedBasis']['asOf']),('ready',stamp))
+            if old:self.assertEqual(state['forwardBasis'],old)
+            else:self.assertEqual((state['forwardBasis']['status'],state['forwardBasis']['amount']),('missing',None))
+
+    def test_invalid_skip_metadata_or_previous_dto_blocks_before_writer(self):
+        from test_confirmed_dividend_basis import coverage
+        stamp=NOW.isoformat()
+        for skips,rows in [(None,[]),(['600000']*2,[]),(['600001'],[]),(['600000'],[row()]),(['600000'],[])]:
+            with self.subTest(skips=skips,overlap=bool(rows)):
+                previous=stored(); previous['stocks'][0]['forwardBasis']['components']['annual']['amount']=True
+                previous['stocks'][0].update(forwardBasisOverride=1,forwardOverrideAsOf=OLD)
+                a=self.adapter(previous)
+                with self.assertRaisesRegex(ValueError,'dividend_(skipped|retained)_'):
+                    m.sync(adapter=a,now=NOW,publish=True,retain_previous=True,
+                           collect_forward=Mock(return_value=(rows,[],{'coverageComplete':True,'skippedCodes':skips})),
+                           collect_actual=Mock(return_value=([],[],{'asOf':stamp,'confirmedCoverage':coverage([],stamp)})))
+                a.part4_writer_secret.assert_not_called()
+
+    def test_mixed_publish_retains_forward_only_and_verifies_getter(self):
+        import tempfile
+        from pathlib import Path
+        from test_confirmed_dividend_basis import coverage
+        stocks = STOCKS + [{'code':'600001','name':'合成乙'}, {'code':'600002','name':'合成丙'}]
+        a = self.adapter(); a.private_watchlist.return_value = [SimpleNamespace(**s) for s in stocks]
+        a.part4_writer_secret = Mock(return_value='synthetic')
+        reason = 'not_collected'
+        absent = {'amount':None,'status':'missing','reason':reason,'asOf':None,'components':{
+            k:{'kind':k,'year':None,'amount':None,'status':'missing','reason':reason,'amount_scope':'unknown',
+               'published_at':None,'source':None,'evidence':[]} for k in ('annual','interim')}}
+        state = stored()['stocks'] + [{'code':'600001','forwardBasis':absent}, {'code':'600002'}]
+        old = copy.deepcopy(state[0]['forwardBasis']); names = []
+        def rpc(w,c,t,name,body):
+            names.append(name)
+            if name=='personal_get_part4_v4': return {'stocks':copy.deepcopy(state)}
+            field = {'personal_sync_forward_basis':'forwardBasis','personal_sync_confirmed_dividends':'confirmedBasis'}[name]
+            records = {r['code']:{k:v for k,v in r.items() if k!='code'} for r in body['p_records']}
+            for stock in state: stock[field] = records[stock['code']]
+            return {'stored':len(state)}
+        a.private_rpc.side_effect = rpc
+        stamp = NOW.isoformat(); rows = [dict(r,SECURITY_CODE='600002',SECUCODE='600002.SH') for r in (row(),row('2025-06-30','5'))]
+        fc = Mock(return_value=(rows,[],{'coverageComplete':True,'skippedCodes':['600000','600001']}))
+        ac = Mock(return_value=([],[],{'asOf':stamp,'confirmedCoverage':dict(coverage([],stamp),codes=[s['code'] for s in stocks])}))
+        with tempfile.TemporaryDirectory() as folder:
+            out = m.sync(adapter=a,now=NOW,publish=True,collect_forward=fc,collect_actual=ac,evidence_root=Path(folder).resolve())
+        self.assertEqual(names,['personal_get_part4_v4','personal_sync_forward_basis','personal_sync_confirmed_dividends','personal_get_part4_v4'])
+        self.assertEqual(state[0]['forwardBasis'],old)
+        self.assertEqual((state[1]['forwardBasis']['status'],state[1]['forwardBasis']['amount'],state[1]['forwardBasis']['asOf']),('missing',None,stamp))
+        self.assertEqual((state[2]['forwardBasis']['status'],state[2]['forwardBasis']['asOf']),('ready',stamp))
+        self.assertTrue(all(s['confirmedBasis']['asOf']==stamp for s in state))
+        self.assertEqual(out['skippedCount'],2); self.assertTrue(out['published'] and out['readbackVerified'])
+        self.assertNotIn('600000',json.dumps(out))
+
     def test_cli_retains_verified_old_basis_on_source_timeout_without_writing(self):
         import part4_official_announcement_sync as real
         a = self.adapter(); before = stored(); output = io.StringIO()

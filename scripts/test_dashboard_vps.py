@@ -30,6 +30,51 @@ class VpsTests(unittest.TestCase):
         for bad in ({},dict(state,lastStatus='running'),dict(state,lastStatus='error'),dict(state,attemptedDate='2026-09-29')):
             self.assertFalse(m.current_status(receipt,bad,mirror,now,'r')['syncVerified'])
         self.assertFalse(m.current_status(receipt,state,dict(mirror,payload_sha256='old'),now,'r')['part3Verified'])
+    def mixed(self, m) -> tuple[dict, dict]:
+        local: dict[str, dict] = {k: dict(status='ok', published=True, readbackVerified=True) for k in m.STAGES}
+        local['forward'].update(category='fallback_used', skippedCount=1, watchlistCount=3)
+        hosted = {k: dict(status='ok', published=True) for k in m.STAGES}
+        hosted['forward']['category'] = 'fallback_used'
+        return (dict(status='ok', published=True, healthPublished=True, stages=local),
+                dict(status='partial', sourceRelease='r', targetDate='2026-12-07', stages=hosted))
+
+    def test_verify_mixed_exit_and_archive(self):
+        import json, tempfile
+        from datetime import datetime
+        from unittest.mock import patch
+        m = self.module()
+        result, health = self.mixed(m)
+        state = dict(attemptedDate=health['targetDate'], sourceRelease='r', lastStatus='ok', result=result)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, 'HOME', Path(tmp)), \
+             patch.object(m, 'config', return_value={}), patch.object(m, 'prepare_bridge', return_value={'ok': True}), \
+             patch('dashboard_refresh_daily.verify_release', return_value='r'), \
+             patch('dashboard_refresh_daily.target_slot', return_value=health['targetDate']), \
+             patch('dashboard_refresh_daily.read_state', return_value=state), \
+             patch('part4_official_announcement_sync.load_private_session', return_value=(None, None, None)), \
+             patch('part4_official_announcement_sync.private_rpc', return_value=health), patch('builtins.print'):
+            self.assertEqual(m.verify(), 0)
+            receipt = json.loads((Path(tmp) / 'sync-receipt.json').read_text())
+            self.assertTrue(m.current_status(receipt, state, {}, datetime.now(m.BJ), 'r')['syncVerified'])
+            health['stages']['news']['published'] = False
+            self.assertEqual(m.verify(), 2)
+
+    def test_mixed_requires_matching_evidence(self):
+        m = self.module()
+        for section, key, value in [
+            ('forward', 'skippedCount', n) for n in (None, False, True, 0, 3, 4)
+        ] + [('forward', 'watchlistCount', '3'), ('forward', 'category', 'complete'),
+             ('local_news', 'readbackVerified', False), ('hosted_forward', 'category', 'complete'),
+             ('hosted_news', 'status', 'error'), ('hosted_news', 'published', False),
+             ('health', 'sourceRelease', 'old'), ('health', 'targetDate', 'old'),
+             ('health', 'stages', {}), ('health', 'status', 'ok')]:
+            with self.subTest(section=section, key=key, value=value):
+                result, health = self.mixed(m)
+                obj = {'forward': result['stages']['forward'], 'local_news': result['stages']['news'],
+                       'hosted_forward': health['stages']['forward'], 'hosted_news': health['stages']['news'],
+                       'health': health}[section]
+                obj[key] = value
+                self.assertFalse(m.verify_sync(result, health, 'r', '2026-12-07'))
+
     def test_spool_rejects_symlink(self):
         import tempfile,os
         m=self.module()

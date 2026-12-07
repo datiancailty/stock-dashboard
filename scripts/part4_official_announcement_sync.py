@@ -237,6 +237,7 @@ def safe_curl_json(url: str) -> dict[str, Any]:
     target = Path(temporary.name)
     try:
         last_error: str | None = None
+        malformed_response = False
         for attempt in range(1, 6):
             if os.environ.get('DASHBOARD_FORWARD_DEADLINE') is not None:
                 from personal_public_forward_sync import check_stage_budget, ROUND_RESERVE
@@ -280,18 +281,23 @@ def safe_curl_json(url: str) -> dict[str, Any]:
                     payload = json.loads(target.read_text(encoding="utf-8"))
                     if isinstance(payload, dict):
                         return payload
-                    last_error = "json_shape"
+                    malformed_response = True
                 elif completed.returncode in (23, 26, 77):
                     # Local input/output or CA-file reads are not provider outages.
                     raise SyncError("official_notice_local_io_failed")
                 else:
                     last_error = f"curl_{completed.returncode}"
             # Local launch/read/cleanup OSError must propagate without retry or
-            # retention. Only the network timeout / malformed JSON path retries.
-            except (subprocess.TimeoutExpired, json.JSONDecodeError):
+            # retention. Invalid response bodies are not transport failures.
+            except json.JSONDecodeError:
                 emit('http_error', **diagnostic, elapsed_ms=int((time.monotonic()-started)*1000))
-                last_error = "transport_or_json"
+                malformed_response = True
+            except subprocess.TimeoutExpired:
+                emit('http_error', **diagnostic, elapsed_ms=int((time.monotonic()-started)*1000))
+                last_error = "timeout"
 
+        if malformed_response:
+            raise SyncError("official_notice_response_shape_invalid")
         raise SyncError("official_notice_transport_failed") from RuntimeError(last_error or "unknown")
     finally:
         target.unlink(missing_ok=True)

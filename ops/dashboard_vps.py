@@ -29,11 +29,30 @@ def config():
     if not isinstance(c['bridge_hashes'],dict) or set(c['bridge_hashes'])!=required or any(not isinstance(d,str) or not re.fullmatch('[a-f0-9]{64}',d) for d in c['bridge_hashes'].values()):raise ValueError('bridge_hash_coverage_invalid')
     return c
 
-def verify_sync(daily,health,release,day):
+def published_stages(stages):
+    return (isinstance(stages,dict) and set(stages)==set(STAGES)
+        and all(isinstance(s,dict) and s.get('status')=='ok' and s.get('published') is True for s in stages.values()))
+
+def expected_health_status(daily):
+    """Classify a locally verified publication, not its full-freshness date."""
     stages=daily.get('stages',{})
-    return (daily.get('status')=='ok' and daily.get('published') is True and daily.get('healthPublished') is True
-        and set(stages)==set(STAGES) and all(stages[k].get('status')=='ok' and stages[k].get('published') is True and stages[k].get('readbackVerified') is True for k in STAGES)
-        and health.get('status')=='ok' and health.get('sourceRelease')==release and health.get('targetDate')==day)
+    if not (daily.get('status')=='ok' and daily.get('published') is True and daily.get('healthPublished') is True
+            and published_stages(stages) and all(s.get('readbackVerified') is True for s in stages.values())):
+        return None
+    forward=stages['forward'];skipped=forward.get('skippedCount',0)
+    if type(skipped) is int and skipped==0:return 'ok'
+    count=forward.get('watchlistCount')
+    if type(skipped) is int and type(count) is int and 0<skipped<count and forward.get('category')=='fallback_used':
+        return 'partial'
+    return None
+
+def verify_sync(daily,health,release,day):
+    expected=expected_health_status(daily)
+    if (expected is None or health.get('status')!=expected or health.get('sourceRelease')!=release
+            or health.get('targetDate')!=day):return False
+    if expected=='ok':return True
+    hosted=health.get('stages')
+    return published_stages(hosted) and hosted['forward'].get('category')=='fallback_used'
 
 def bridge_module(c):
     r=ROOT/'bridge'
@@ -148,7 +167,7 @@ def current_status(receipt,state,mirror,now,release):
              and receipt.get('dailyStateSha256')==state_digest(state))
     result=state.get('result',{})
     good=(current and state.get('lastStatus')=='ok' and receipt.get('syncVerified') is True
-          and verify_sync(result,{'status':'ok','sourceRelease':release,'targetDate':day},release,day))
+          and expected_health_status(result) is not None)
     mirror_ok=False
     stamp=receipt.get('checkedAt')
     try:

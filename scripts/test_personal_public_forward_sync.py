@@ -25,7 +25,7 @@ def content_page(doc=None, **changes):
 
 # Exercise collect itself but replace every network and evidence-file boundary.
 # No real adapter import, private-runtime stat/mkdir, file write or credential read.
-def offline_collect(mod, indexes=None, contents=None, table=None, now=ASOF):
+def offline_collect(mod, indexes=None, contents=None, table=None, now=ASOF, stocks=STOCKS):
  indexes=copy.deepcopy(indexes or [index_page()]);contents=copy.deepcopy(contents or [content_page()])
  table=table or [row()]
  def response(url):
@@ -40,7 +40,7 @@ def offline_collect(mod, indexes=None, contents=None, table=None, now=ASOF):
       patch('tempfile.mkdtemp',return_value='/synthetic-only/evidence'), \
       patch.object(Path,'chmod'),patch.object(mod.os,'open',return_value=42), \
       patch.object(mod.os,'fdopen',mock_open()):
-  result=mod.collect(STOCKS,datetime.fromisoformat(now))
+  result=mod.collect(stocks,datetime.fromisoformat(now))
  return result,adapter
 from test_public_forward_basis import row, report, ASOF, STOCKS
 class SyncTests(unittest.TestCase):
@@ -64,6 +64,26 @@ class SyncTests(unittest.TestCase):
   self.assertEqual(calls,[(first['id'],1),(first['id'],2),(second['id'],1),(first['id'],2)])
   self.assertEqual([d['id'] for d in docs],[first['id'],second['id']])
   self.assertTrue(meta['coverageComplete'])
+ def test_empty_retries_only_bound_page_once(self):
+  for recovered in (False,True):
+   calls=[]
+   def fetch(aid,page):
+    calls.append(page)
+    text='first' if page==1 else 'second' if recovered and calls.count(2)==2 else ' '
+    return content_page(page_size=2,page_index=page,notice_content=text)
+   (rows,docs,meta),_=offline_collect(self.mod,contents=fetch)
+   self.assertEqual(calls,[1,2,2])
+   if recovered:self.assertEqual(docs[0]['pages'],['first','second'])
+   else:self.assertEqual((rows,docs,set(meta['skippedCodes'])),([],[],{'600000'}))
+ def test_skipped_stock_cannot_hide_conflicting_table_identity(self):
+  with self.assertRaisesRegex(ValueError,'forward_basis_public_identity_invalid'):
+   offline_collect(self.mod,table=[{**row(),'SECUCODE':'000002.SZ'}],contents=[content_page(notice_content='')])
+ def test_malformed_curl_body_is_not_a_transport_failure(self):
+  import part4_official_announcement_sync as adapter
+  for body in ('{','[]'):
+   with self.subTest(body=body),patch.object(adapter.subprocess,'run',return_value=SimpleNamespace(returncode=0)),patch.object(Path,'read_text',return_value=body),patch.object(adapter.time,'sleep'):
+    with self.assertRaisesRegex(adapter.SyncError,'official_notice_response_shape_invalid'):
+     adapter.safe_curl_json('https://example.invalid/')
  def test_content_pacing_and_budget_after_sleep(self):
   doc=report('公司计划不派发现金红利。')
   for first_elapsed, expected in [(0, [0,0.75]), (539.5,[0])]:
@@ -102,7 +122,7 @@ class SyncTests(unittest.TestCase):
    self.mod.check_stage_budget(self.mod.PUBLISH_RESERVE)
    clock[0]+=1
    with self.assertRaises(TimeoutError):self.mod.check_stage_budget(self.mod.PUBLISH_RESERVE)
- def test_second_failed_document_aborts_without_a_retry_queue(self):
+ def test_second_failed_document_skips_stock_without_a_retry_queue(self):
   from part4_official_announcement_sync import SyncError
   doc=report('公司计划不派发现金红利。')
   docs=[{**doc,'id':f'AN20260826000000000{i}'} for i in range(1,5)]
@@ -110,9 +130,23 @@ class SyncTests(unittest.TestCase):
   def fetch(aid,page):
    calls.append(aid)
    raise SyncError('official_notice_transport_failed')
-  with self.assertRaisesRegex(SyncError,'official_notice_transport_failed'):
-   offline_collect(self.mod,indexes=[index_page([index_note(d) for d in docs])],contents=fetch)
+  (rows,reports,meta),_=offline_collect(self.mod,indexes=[index_page([index_note(d) for d in docs])],contents=fetch)
+  self.assertEqual((rows,reports,meta['skippedCodes']),([],[],['600000']))
+  self.assertTrue(meta['coverageComplete'])
   self.assertEqual(calls,[d['id'] for d in docs[:2]])
+ def test_deferred_stock_recovers_after_another_stock_transport_failure(self):
+  from part4_official_announcement_sync import SyncError
+  own=index_note();other={**own,'art_code':'AN202608260000000030','codes':[{'stock_code':'000002'}]}
+  calls=[]
+  def fetch(aid,page):
+   calls.append(aid)
+   if calls.count(aid)==1:raise SyncError('official_notice_transport_failed')
+   return content_page(art_code=aid)
+  (rows,docs,meta),_=offline_collect(self.mod,indexes=[index_page([own]),index_page([other])],contents=fetch,
+      table=[row(),{**row(),'SECURITY_CODE':'000002','SECUCODE':'000002.SZ'}],stocks=[*STOCKS,{'code':'000002','name':'合成乙'}])
+  self.assertEqual(calls,[own['art_code'],other['art_code'],own['art_code']])
+  self.assertEqual(([r['SECURITY_CODE'] for r in rows],[d['code'] for d in docs],meta['skippedCodes']),
+                   (['600000'],['600000'],['000002']))
  def test_late_failure_never_starts_a_second_round(self):
   from part4_official_announcement_sync import SyncError
   clock=[100.0];calls=[]
@@ -120,7 +154,7 @@ class SyncTests(unittest.TestCase):
    clock[0]+=550
    calls.append(aid)
    raise SyncError('official_notice_transport_failed')
-  with patch.object(self.mod,'monotonic',lambda:clock[0],create=True),self.assertRaisesRegex(SyncError,'official_notice_transport_failed'):
+  with patch.object(self.mod,'monotonic',lambda:clock[0],create=True),self.assertRaisesRegex(TimeoutError,'budget_exhausted'):
    offline_collect(self.mod,contents=fetch)
   self.assertEqual(len(calls),1)
  def test_failed_second_pass_never_claims_coverage(self):
@@ -129,8 +163,9 @@ class SyncTests(unittest.TestCase):
   def fetch(aid,page):
    calls.append((aid,page))
    raise SyncError('official_notice_transport_failed')
-  with self.assertRaisesRegex(SyncError,'official_notice_transport_failed'):
-   offline_collect(self.mod,contents=fetch)
+  (rows,docs,meta),_=offline_collect(self.mod,contents=fetch)
+  self.assertEqual((rows,docs),([],[]))
+  self.assertEqual(set(meta['skippedCodes']),{'600000'})
   self.assertEqual(len(calls),2)
   self.assertEqual(calls[0],calls[1])
  def test_local_io_and_semantic_failures_are_not_deferred(self):
@@ -140,7 +175,7 @@ class SyncTests(unittest.TestCase):
    def fetch(aid,page):
     calls.append((aid,page))
     if category=='official_notice_local_io_failed':raise SyncError(category)
-    return content_page(notice_content='')
+    return content_page(notice_content='',notice_date='2000-01-01')
    with self.subTest(category=category),self.assertRaisesRegex((SyncError,ValueError),category):
     offline_collect(self.mod,contents=fetch)
    self.assertEqual(len(calls),1)
@@ -158,6 +193,39 @@ class SyncTests(unittest.TestCase):
   self.assertFalse(dry['published']);secret.assert_not_called();self.assertEqual(calls,[])
   done=self.mod.run(bridge,publish=True,now=datetime.fromisoformat(ASOF),collect_fn=collector)
   self.assertTrue(done['readbackVerified']);self.assertEqual(calls,['personal_sync_forward_basis','personal_get_part4_v2']);secret.assert_called_once()
+ def test_legacy_run_rejects_skips_before_build_or_publish(self):
+  adapter=Mock();adapter.load_private_session.return_value=(None,{},'')
+  adapter.private_watchlist.return_value=[SimpleNamespace(**s) for s in STOCKS]
+  collector=Mock(return_value=([],[],{'coverageComplete':True,'skippedCodes':['600000']}))
+  for publish in (False,True):
+   with patch.object(self.mod.basis,'build_records') as build,self.assertRaisesRegex(ValueError,'coverage_incomplete'):
+    self.mod.run(adapter,publish=publish,collect_fn=collector)
+   build.assert_not_called();adapter.part4_writer_secret.assert_not_called();adapter.private_rpc.assert_not_called()
+ def test_mixed_batch_discards_whole_stock_but_checks_other_summary(self):
+  good=index_note();bad={**good,'art_code':'AN202608260000000029'}
+  other={**good,'art_code':'AN202608260000000030','codes':[{'stock_code':'000002'}]}
+  kwargs=dict(stocks=[*STOCKS,{'code':'000002','name':'合成乙'}],
+              table=[row(),{**row(),'SECURITY_CODE':'000002','SECUCODE':'000002.SZ'}])
+  def fetch(aid,page):
+   data=content_page(art_code=aid)
+   if aid==bad['art_code']:data['data']['notice_content']=''
+   if aid==other['art_code']:data['data']['security']=[{'stock':'000002'}]
+   return data
+  indexes=[index_page([good,bad]),index_page([other])]
+  (rows,docs,meta),_=offline_collect(self.mod,indexes=indexes,contents=fetch,**kwargs)
+  self.assertEqual([r['SECURITY_CODE'] for r in rows],['000002'])
+  self.assertEqual([d['id'] for d in docs],[other['art_code']])
+  self.assertEqual(meta['skippedCodes'],['600000'])
+  # A parent-tagged subsidiary-only summary leaves a genuine coverage hole.
+  title='合成乙:子公司股份有限公司2026年半年度报告摘要'
+  indexes[1]=index_page([{**other,'title':title}])
+  def foreign(aid,page):
+   data=fetch(aid,page)
+   if aid==other['art_code']:
+    data['data'].update(notice_title=title,notice_content=title.split(':')[1]+'。证券代码：000003。')
+   return data
+  with self.assertRaisesRegex(ValueError,'report_coverage_incomplete'):
+   offline_collect(self.mod,indexes=indexes,contents=foreign,**kwargs)
  def test_transport_failure_cannot_obtain_writer(self):
   secret=Mock();bridge=SimpleNamespace(load_private_session=lambda:(None,{},''),private_watchlist=lambda *a:[SimpleNamespace(**s) for s in STOCKS],part4_writer_secret=secret)
   with self.assertRaises(ValueError):self.mod.run(bridge,publish=True,now=datetime.fromisoformat(ASOF),collect_fn=Mock(side_effect=ValueError('forward_basis_public_transport_failed')))

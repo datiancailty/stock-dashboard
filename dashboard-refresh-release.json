@@ -1,6 +1,6 @@
 {
-  "version": "v2026.12.04.1",
-  "sourceBase": "827cbdec659366a6f103351def59d9a61ded19b7",
+  "version": "v2026.12.07.2",
+  "sourceBase": "5136a76beb2349d95267471cc84fee4a69912c37",
   "scope": "public_worker_and_wrapper_private_bridge_pack_separate",
   "dataPlane": "authenticated_supabase",
   "aiInvoked": false,
@@ -9,7 +9,7 @@
   "files": {
     "assets/app.js": "9e44bb7343384c58cb34a3312482e262e426d31f5f37079c4c589a90d4375e8f",
     "assets/runtime-config.js": "0d8ae6ce2af54bcc661cafefb2c72913da0e55d4e767dc83dc2597f143ab7bb7",
-    "ops/dashboard_vps.py": "ffd4dd27b2109a00f07bac06f8f21c0cc4069ee864f91cb68eafbfea3a5b4802",
+    "ops/dashboard_vps.py": "2423984f40f9c4a88d081466d3e6b72e0ea88e792a0ee1506f17c7c85900e43b",
     "ops/systemd/stock-dashboard-archive.service": "078710305e965174e8fa5a7a3d1e1d1d86a4a26c259b005548e0cd4c08da6cba",
     "ops/systemd/stock-dashboard-archive.timer": "e4cafd29adab758a5ce33bb73052848adadbbe3ff6fa799cf7f3aef02ebe52e5",
     "ops/systemd/stock-dashboard-daily.service": "f8ff88ba867a238771089b9f119b90e59a42ad9e7c190e7b784e79bfe29d5cad",
@@ -22,22 +22,22 @@
     "scripts/dashboard_private_session.py": "b08d523b5b15fd19afcb92df47b87c74eecf6fd760c2019b8cc83ba834e9cfb5",
     "scripts/dashboard_recommendation_history.py": "dc3b3ab089ed65f5777522deacd655bdd5c94ed09f90fc76f97021635488d7d0",
     "scripts/dashboard_recommendation_outcomes.py": "1e6bf91c8d43856f43f7aa4d626f633cb1b042847caf30a0ad1183c8eef38b74",
-    "scripts/dashboard_refresh_daily.py": "92b858937aaa0c5af4743ae2479bf6fe456080ab04defd89863ac5d6d326c73d",
+    "scripts/dashboard_refresh_daily.py": "e21034e7e7e2b1b68c88b0f469b9b9af3518ff29e94b5a72023a5ce53d098b32",
     "scripts/dashboard_refresh_health.py": "57dc3941de330e9824fb7e50a5cfa70adb1a43b93b0a876daf65604118cbdd0c",
-    "scripts/dashboard_refresh_sync.py": "afaedb9c66957900e42104e6e2a1105ed9a6bafd6a4085d78ca56ede8d832dad",
+    "scripts/dashboard_refresh_sync.py": "b3a718346f3f239ff9cf9c131d7c8f6ac2d9d18307c04096ae17a8b4d6ed25d3",
     "scripts/dashboard_secret_store.py": "d3d195eed620691619612f49bb90179bc2c87c04f83a6a614f64fe0cf0e755c6",
     "scripts/dashboard_technical_indicators.py": "958a6a87354dae50c5b0537ba0808f8e90a06d0b1c05d03c6b56abd7a57b18a3",
     "scripts/forward_dividend_basis.py": "fdf5e1e1cc5a169dc033f25c1746248ff1431c52cde036f7a76f79a334574135",
     "scripts/part4_date_sync.py": "5f305f4ccfac4577fdc06c02addef3c7c6bfc1e7c861ae877aecab276ac20cac",
     "scripts/part4_dividend_date_materializer.py": "fa55537556f13e90e658d88b590d919f195ee06bad55526253a403ef0b831fb0",
-    "scripts/part4_official_announcement_sync.py": "a90825a48ddff25dc18a464817b0cedbad031fcdccfe2b1b60d6f882e0235cb3",
-    "scripts/personal_dividend_refresh_sync.py": "6a3264715b09692d061582108ef835bbf62b6441013a87c7fcf8945781e30c74",
+    "scripts/part4_official_announcement_sync.py": "f2b19a69db3c26ea45846a9ebeb5540ab22c79b154fe30e6e52d65a1ad00e65f",
+    "scripts/personal_dividend_refresh_sync.py": "d739464854e1fb41143b4116fa12be065e9f1a0db1548a422ed612ab67788e78",
     "scripts/personal_market_snapshot_sync.py": "dc42906fa305b45df50ee42506c652490a5bcf1128fac964c56e8f121d1e930d",
     "scripts/personal_news_sync.py": "fdb4ab253c6f2633f83bbf7cf5f043a357ed81b5c2894ed416c558090eb4d767",
-    "scripts/personal_public_forward_sync.py": "06012828ee6cc9bccfb2999be14d7b903466e0a93a80a927d9bef225143d60f4",
+    "scripts/personal_public_forward_sync.py": "061b9c3ff67d1cc8ac494dac82e88a616c1e46bcc525be419e748f0fdf753c8c",
     "scripts/personal_recommendation_eval_sync.py": "36d9a46b777963c79e85a7de1daaebf34e8fc0e016f2ae6a1c8d0d4de95de3dd",
     "scripts/personal_technical_snapshot_sync.py": "2bd4453451b9124db36f4e2b573bdf8931e8c3dd9d9ba9cffca7a951a9e7faba",
-    "scripts/public_forward_basis.py": "e634fa9a8cac855f007ea55de69987089b96a4f59d0fb59b5af28a42d51df249"
+    "scripts/public_forward_basis.py": "b784bca0a8f29aa819d848086b7e57b3b1dde97b20b78fc6a9d31c5c16293421"
   },
   "privateBridgeRequiredForVps": true
 }

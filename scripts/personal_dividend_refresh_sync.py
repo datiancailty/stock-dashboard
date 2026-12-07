@@ -145,6 +145,67 @@ def retained_source(source, stock, as_of):
             except ValueError:raise ValueError('dividend_retained_basis_invalid') from None
 
 
+def missing_forward(as_of,reason):
+    return {'asOf':as_of,'amount':None,'status':'missing','reason':reason,
+            'components':{k:{'year':None,'kind':k,'amount':None,'status':'missing','reason':reason,
+                             'amount_scope':'unknown','published_at':None,'source':None,'evidence':[]}
+                          for k in ('annual','interim')}}
+
+
+def checked_forward(basis,stock,moment):
+    """Validate the saved automatic DTO at its own observation time, not today's."""
+    from decimal import Decimal
+    invalid='dividend_retained_basis_invalid'
+    if not isinstance(basis,dict) or set(basis)!={'asOf','amount','status','reason','components'}:
+        raise ValueError(invalid)
+    stamp=basis['asOf']
+    if not isinstance(stamp,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})',stamp):
+        raise ValueError('dividend_retained_time_invalid')
+    try: parsed=datetime.fromisoformat(stamp.replace('Z','+00:00'))
+    except ValueError: raise ValueError('dividend_retained_time_invalid') from None
+    if parsed>moment:raise ValueError('dividend_retained_time_invalid')
+    parts=basis['components'];failures=set();total=Decimal(0)
+    if not isinstance(parts,dict) or set(parts)!={'annual','interim'}:raise ValueError(invalid)
+    for kind,part in parts.items():
+        if (not isinstance(part,dict) or set(part)!={'year','kind','amount','status','reason','amount_scope','published_at','source','evidence'}
+            or part['kind']!=kind or (part['year'] is not None and
+                (type(part['year']) is not int or not 1900<=part['year']<=parsed.astimezone(BJ).year))
+            or part['amount_scope'] not in ('distribution','full_year','unknown')
+            or not isinstance(part['evidence'],list) or len(part['evidence'])>200):raise ValueError(invalid)
+        status=part['status'];amount=part['amount']
+        if status in ('implemented','announced','no_distribution'):
+            if (part['year'] is None or part['reason'] is not None or part['amount_scope']!='distribution'
+                or type(amount) not in (int,float) or forward_basis.finite(amount) is None or not 0<=amount<1000000
+                or ((amount==0)!=(status=='no_distribution')) or part['source'] is None or not part['evidence']):raise ValueError(invalid)
+            total+=Decimal(str(amount))
+        else:
+            if (status not in ('conflict','ambiguous','negated','missing') or amount is not None
+                or not isinstance(part['reason'],str) or not 1<=len(part['reason'])<=200):raise ValueError(invalid)
+            failures.add(status)
+        retained_publication(part['published_at'],parsed)
+        if part['source'] is not None:retained_source(part['source'],stock,parsed)
+        for source in part['evidence']:retained_source(source,stock,parsed)
+    expected=next((s for s in ('conflict','ambiguous','negated','missing') if s in failures),'ready')
+    if expected=='ready' and basis['reason']=='invalid_fiscal_period':expected='missing'
+    if basis['status']!=expected:raise ValueError(invalid)
+    if expected=='ready':
+        amount=basis['amount']
+        if (type(amount) not in (int,float) or not 0<=amount<1000000 or total!=Decimal(str(amount))
+            or basis['reason'] is not None):raise ValueError(invalid)
+    elif basis['amount'] is not None or not isinstance(basis['reason'],str) or not 1<=len(basis['reason'])<=200:
+        raise ValueError(invalid)
+
+
+def saved_stocks(adapter,session,stocks):
+    back=adapter.private_rpc(*session,'personal_get_part4_v4',{})
+    codes={s['code'] for s in stocks}
+    saved=back.get('stocks') if isinstance(back,dict) else None
+    if (not isinstance(saved,list) or len(saved)!=len(codes) or
+        any(not isinstance(s,dict) or not isinstance(s.get('code'),str) for s in saved) or {s['code'] for s in saved}!=codes):
+        raise ValueError('dividend_retained_coverage_invalid')
+    return saved
+
+
 def retained_basis(adapter,session,stocks,moment,category):
     """Verify existing authenticated values without loading a writer or retimestamping.
 
@@ -152,12 +213,8 @@ def retained_basis(adapter,session,stocks,moment,category):
     Part3 projector and trading freshness gates still decide downstream use.
     """
     import math
-    back=adapter.private_rpc(*session,'personal_get_part4_v4',{})
     codes={s['code'] for s in stocks}
-    saved=back.get('stocks') if isinstance(back,dict) else None
-    if (not isinstance(saved,list) or len(saved)!=len(codes) or
-        any(not isinstance(s,dict) for s in saved) or {s.get('code') for s in saved}!=codes):
-        raise ValueError('dividend_retained_coverage_invalid')
+    saved=saved_stocks(adapter,session,stocks)
     stamps=[]
     for stock in saved:
         manual=stock.get('forwardBasisOverride')
@@ -183,22 +240,7 @@ def retained_basis(adapter,session,stocks,moment,category):
             if basis.get('reason') is not None or 'reason' not in basis:
                 raise ValueError('dividend_retained_basis_invalid')
             if basis is forward:
-                if not isinstance(parts,dict) or set(parts)!={'annual','interim'}:
-                    raise ValueError('dividend_retained_basis_invalid')
-                fields={'year','kind','amount','status','reason','amount_scope','published_at','source','evidence'}
-                identity=next(s for s in stocks if s['code']==stock['code'])
-                for kind,part in parts.items():
-                    if (not isinstance(part,dict) or set(part)!=fields or part['kind']!=kind or
-                        type(part['year']) is not int or not 1900<=part['year']<=parsed.astimezone(BJ).year or
-                        part['status'] not in {'implemented','announced','no_distribution'} or
-                        part['reason'] is not None or part['amount_scope']!='distribution' or
-                        type(part['amount']) not in (int,float) or forward_basis.finite(part['amount']) is None or
-                        (part['amount']!=0 if part['status']=='no_distribution' else part['amount']<=0) or
-                        not isinstance(part['evidence'],list) or not 1<=len(part['evidence'])<=200):
-                        raise ValueError('dividend_retained_basis_invalid')
-                    retained_publication(part['published_at'],parsed)
-                    for source in [part['source'],*part['evidence']]:
-                        retained_source(source,identity,parsed)
+                checked_forward(basis,next(s for s in stocks if s['code']==stock['code']),moment)
                 parts=list(parts.values())
             else:
                 from calendar import monthrange
@@ -233,6 +275,7 @@ def retained_basis(adapter,session,stocks,moment,category):
         stamps.append((parsed,stamp))
     return {'status':'skipped','category':category,
             'published':False,'retainedPrevious':True,'readbackVerified':True,
+            'skippedCount':len(codes),
             'watchlistCount':len(codes),'usableCount':len(codes),'retainedAsOf':min(stamps)[1],
             'source':'eastmoney_public','mxInvoked':False,'aiInvoked':False,'private_payload_not_emitted':True}
 
@@ -246,6 +289,18 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
     try:
         rows,docs,meta=(collect_forward or collector.collect)(stocks,moment)
         if not isinstance(meta,dict) or meta.get('coverageComplete') is not True:raise ValueError('dividend_forward_scan_incomplete')
+        codes={s['code'] for s in stocks}
+        skips=meta.get('skippedCodes',[])
+        if (not isinstance(skips,list) or any(not isinstance(c,str) or c not in codes for c in skips)
+            or len(set(skips))!=len(skips) or len(codes)!=len(stocks) or not 1<=len(stocks)<=50
+            or any(not isinstance(c,str) or not re.fullmatch(r'\d{6}',c) for c in codes)):
+            raise ValueError('dividend_skipped_codes_invalid')
+        fresh_codes=codes-set(skips)
+        fresh=[s for s in stocks if s['code'] in fresh_codes]
+        if skips and (not isinstance(rows,list) or not isinstance(docs,list) or any(
+            not isinstance(item,dict) or item.get(key) not in fresh_codes
+            for items,key in ((rows,'SECURITY_CODE'),(docs,'code')) for item in items)):
+            raise ValueError('dividend_skipped_inputs_invalid')
         actual_rows,actual_docs,actual_meta=(collect_actual or collector.collect_confirmed)(stocks,moment)
         if not isinstance(actual_meta,dict) or not isinstance(actual_meta.get('confirmedCoverage'),dict) or actual_meta['confirmedCoverage'].get('complete') is not True:
             raise ValueError('dividend_actual_scan_incomplete')
@@ -255,10 +310,22 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
         return retained_basis(adapter,(worker,config,token),stocks,moment,category)
     # One observation boundary for both scans, even if collection crosses midnight.
     as_of=moment.isoformat(timespec='seconds')
-    records,quarantined=isolated_forward_records(rows,docs,stocks,as_of)
+    records,quarantined=isolated_forward_records(rows,docs,fresh,as_of) if fresh else ([],[])
     actual_asof=actual_meta['asOf']
     actual=confirmed_basis.build_confirmed_records(actual_rows,stocks,actual_asof,
             coverage=actual_meta.get('confirmedCoverage'),notices=actual_docs,payment_rows=actual_meta.get('paymentRows',[]))
+    if skips:
+        saved=saved_stocks(adapter,(worker,config,token),stocks)
+        previous={s['code']:s for s in saved}
+        for stock in stocks:
+            code=stock['code']
+            if code not in skips:continue
+            if 'forwardBasis' not in previous[code]:raise ValueError('dividend_retained_basis_invalid')
+            basis=previous[code]['forwardBasis']
+            if basis is None or basis==missing_forward(None,'not_collected'):
+                basis=missing_forward(as_of,'public_report_unavailable')
+            else:checked_forward(basis,stock,moment)
+            records.append({'code':code,**basis})
     ready_cash={r['code'] for r in actual if r.get('status')=='ready'}
     if any(code not in ready_cash for code in quarantined):raise ValueError('dividend_quarantine_without_confirmed_cash')
     codes={s['code'] for s in stocks}
@@ -297,7 +364,7 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
             raise SyncError('forward_rpc_result_unknown') from error
     fc=dict(Counter(r['status'] for r in records));ac=dict(Counter(r['status'] for r in actual))
     usable={r['code'] for r in [*records,*actual] if r.get('status')=='ready'}
-    return {'status':'ok','category':'fallback_used' if quarantined else 'complete','quarantinedCount':len(quarantined),'published':publish,'readbackVerified':publish,'coverageComplete':True,'watchlistCount':len(codes),
+    return {'status':'ok','skippedCount':len(skips),'category':'fallback_used' if quarantined or skips else 'complete','quarantinedCount':len(quarantined),'published':publish,'readbackVerified':publish,'coverageComplete':True,'watchlistCount':len(codes),
       'readyCount':fc.get('ready',0),'statusCounts':fc,'confirmedReadyCount':ac.get('ready',0),'confirmedStatusCounts':ac,
       'usableCount':len(usable),'asOf':as_of,'confirmedAsOf':actual_asof,'source':'eastmoney_public',
       'mxInvoked':False,'aiInvoked':False,'private_payload_not_emitted':True}

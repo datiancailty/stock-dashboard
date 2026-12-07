@@ -165,6 +165,11 @@ def report_evidence(doc,expected,current_year,asof):
  return {'code':code,'year':current_year,'kind':'interim','amount':amount,'status':status,
          'amount_scope':'distribution','published_at':published,'source':src,'additional_claims':claims[1:]}
 
+def table_row_code(row):
+ code=row['SECURITY_CODE'];secu=row.get('SECUCODE','')
+ if not re.fullmatch(re.escape(code)+r'\.(SH|SZ|BJ)',secu):raise ValueError('forward_basis_public_identity_invalid')
+ return code
+
 def build_records(rows,reports,stocks,as_of):
  try:
   moment=datetime.fromisoformat(as_of.replace('Z','+00:00'))
@@ -178,8 +183,7 @@ def build_records(rows,reports,stocks,as_of):
   raise ValueError('forward_basis_public_coverage_incomplete')
  events=[];current_table={}
  for index,row in enumerate(rows):
-  code=row['SECURITY_CODE'];secu=row.get('SECUCODE','')
-  if not re.fullmatch(re.escape(code)+r'\.(SH|SZ|BJ)',secu):raise ValueError('forward_basis_public_identity_invalid')
+  code=table_row_code(row)
   period=iso_day(row.get('REPORT_DATE'));pd=date.fromisoformat(period)
   if pd>today:raise ValueError('forward_basis_public_future_period')
   if (pd.month,pd.day) not in ((12,31),(6,30)):continue

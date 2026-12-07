@@ -66,6 +66,7 @@ def verify_release():
   'confirmed_dividend_basis.py',
   'dashboard_data_sources.py',
   'dashboard_diagnostics.py',
+  'dashboard_http.py',
   'dashboard_news_normalization.py',
   'dashboard_private_session.py',
   'dashboard_recommendation_history.py',

@@ -30,9 +30,7 @@ import dashboard_private_session
 import json
 import os
 import re
-import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -42,6 +40,8 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import requests
+
+from dashboard_http import SyncError, safe_curl_json
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTICE_API = "https://np-anotice-stock.eastmoney.com/api/security/ann"
@@ -78,14 +78,6 @@ GENERIC_INTERIM_DISCLOSURE_TERMS = ("半年度报告", "董事会", "监事会")
 IMPLEMENTATION_TITLE_REJECT_TERMS = ("不实施", "未实施", "取消", "终止", "预案", "拟", "待实施", "预披露")
 DIRECT_SOURCE = "东方财富公司公告"
 STRUCTURED_SOURCE = "东方财富公司公告 + 结构化分红核对"
-
-
-class SyncError(RuntimeError):
-    """A safe category that may be shown in local worker output."""
-
-    def __init__(self, category: str):
-        super().__init__(category)
-        self.category = category
 
 
 @dataclass(frozen=True)
@@ -209,76 +201,6 @@ def private_watchlist(worker: Any, config: dict[str, str], access_token: str) ->
     if not result or len(result) > 50:
         raise SyncError("private_watchlist_count_invalid")
     return sorted(result, key=lambda item: item.code)
-
-
-def safe_curl_json(url: str) -> dict[str, Any]:
-    """Use macOS/system curl with verified TLS; do not weaken certificate checks."""
-    temporary = tempfile.NamedTemporaryFile(prefix="part4-official-notice-", suffix=".json", delete=False)
-    temporary.close()
-    target = Path(temporary.name)
-    try:
-        last_error: str | None = None
-        malformed_response = False
-        for attempt in range(1, 4):
-            if attempt > 1:
-                time.sleep(2)
-            from dashboard_diagnostics import emit
-            from urllib.parse import urlsplit
-            import uuid
-            diagnostic = {'host': urlsplit(url).hostname, 'attempt': attempt, 'request_id': uuid.uuid4().hex}
-            started = time.monotonic()
-            emit('http_start', **diagnostic)
-            try:
-                completed = subprocess.run(
-                    [
-                        "/usr/bin/curl",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "--location",
-                        "--http1.1",
-                        "--connect-timeout",
-                        "15",
-                        "--max-time",
-                        "20",
-                        "-A",
-                        "Mozilla/5.0",
-                        "-e",
-                        "https://data.eastmoney.com/",
-                        url,
-                        "-o",
-                        str(target),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=25,
-                    check=False,
-                )
-                emit('http_end', **diagnostic, elapsed_ms=int((time.monotonic()-started)*1000), returncode=completed.returncode if completed.returncode >= 0 else None)
-                if completed.returncode == 0:
-                    payload = json.loads(target.read_text(encoding="utf-8"))
-                    if isinstance(payload, dict):
-                        return payload
-                    malformed_response = True
-                elif completed.returncode in (23, 26, 77):
-                    # Local input/output or CA-file reads are not provider outages.
-                    raise SyncError("official_notice_local_io_failed")
-                else:
-                    last_error = f"curl_{completed.returncode}"
-            # Local launch/read/cleanup OSError must propagate without retry or
-            # retention. Invalid response bodies are not transport failures.
-            except json.JSONDecodeError:
-                emit('http_error', **diagnostic, elapsed_ms=int((time.monotonic()-started)*1000))
-                malformed_response = True
-            except subprocess.TimeoutExpired:
-                emit('http_error', **diagnostic, elapsed_ms=int((time.monotonic()-started)*1000))
-                last_error = "timeout"
-
-        if malformed_response:
-            raise SyncError("official_notice_response_shape_invalid")
-        raise SyncError("official_notice_transport_failed") from RuntimeError(last_error or "unknown")
-    finally:
-        target.unlink(missing_ok=True)
 
 
 def announcement_url(code: str, art_code: str) -> str:

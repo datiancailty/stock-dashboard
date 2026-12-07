@@ -23,10 +23,10 @@ With PGlite available to Node module resolution:
 
 ```sh
 # Expected RED: SQLSTATE 42702 for ambiguous status.
-node scripts/test_vps_submit_revision.cjs
+node tests/test_vps_submit_revision.cjs
 
 # GREEN: the same path against the candidate, plus contract safeguards.
-node scripts/test_vps_submit_revision.cjs --candidate supabase/migrations/20260912000000_vps_submit_expected_base_ambiguity_fix.sql
+node tests/test_vps_submit_revision.cjs --candidate supabase/migrations/20260912000000_vps_submit_expected_base_ambiguity_fix.sql
 ```
 
 For an external isolated test dependency directory, `PGLITE_REQUIRE_FROM` may name its package.json. No production dependency or worker configuration is changed.

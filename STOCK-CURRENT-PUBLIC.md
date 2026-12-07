@@ -1,6 +1,8 @@
-# Dashboard 公开交接 · v2026.12.07.4
+# Dashboard 公开交接 · v2026.12.07.5
 
-日更以每阶段 900 秒超时兜底，不再预留写入时间。公开请求最多尝试 3 次，间隔 2 秒；公告正文页传输失败或返回空正文时，当场重取一次，仍失败只跳过该股。本次仅发布源码，未改 SQL、未部署 VPS。启用混合发布仍需先应用[上一版写入函数迁移](supabase/staged/20261207010000_personal_forward_basis_retention.sql)；本版未更新运行包清单。
+`scripts/` 保留运行脚本与运行所需的 schema；公共 HTTP 请求统一由 `dashboard_http.py` 提供。公告仍扫描 34 天，前瞻分红仍独立扫描 2 年。运行包清单已更新；本次仅发布源码，未改 SQL、未部署 VPS。启用混合发布仍需先应用[写入函数迁移](supabase/staged/20261207010000_personal_forward_basis_retention.sql)。
+
+**离线测试入口：** 进入 `tests/` 后运行 `python3 -m unittest discover -p 'test_*.py'`。两个 `verify_*.py` 是可单独运行的离线合同检查。Node 用例为 `test_*.cjs`；浏览器用例需要 Playwright、Chromium 和仓库外的 `DASHBOARD_TEST_OUTPUT`，SQL 用例使用本地 PGlite。VPS 修复用例按[回执](docs/snapshot-delete-where-repair.md)和[白名单](docs/whitelist-sync-repair.md)说明传入对应迁移验证，不连接线上。
 
 ## 运行边界（北京时间）
 

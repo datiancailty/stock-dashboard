@@ -21,7 +21,7 @@ def collect_dates(notices, *, fetcher=None, evidence_dir=None):
         projected=materialize_calendar(notices,[])
         return {**projected,'events':[]}
     if fetcher is None:
-        from part4_official_announcement_sync import safe_curl_json
+        from dashboard_http import safe_curl_json
         fetcher=safe_curl_json
     if evidence_dir is None:
         from tempfile import mkdtemp

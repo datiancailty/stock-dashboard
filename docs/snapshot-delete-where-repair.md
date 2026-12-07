@@ -48,7 +48,7 @@ as a database-read-only operation.
 Use the existing PGlite development dependency:
 
 ```sh
-node scripts/test_vps_publish_receipt.cjs \
+node tests/test_vps_publish_receipt.cjs \
   --candidate supabase/migrations/20260912001000_vps_ack_ingest_conflict_and_legacy_acl_fix.sql \
   --followup supabase/migrations/20260913000000_vps_snapshot_delete_where_fix.sql \
   --require-qualified-snapshot-deletes

@@ -25,5 +25,6 @@ GitHub Pages只承载静态界面；业务登录和私有数据由Supabase Auth/
 - [确定性日更与边界](docs/private-refresh-operations.md)
 - [Part0/Part1统一清单](docs/unified-watchlist.md)
 - [逐版本MD与发布回滚纪律](docs/release-rollback-policy.md)
+- [历史策略置信度合同](supabase/contracts/personal-strategy-confidence-contract-v3-manual-runbook.md)：迁移后检查预期为 14/14；历史 v2 分析不转换、不回填。对应离线检查：`python3 tests/verify_strategy_confidence_contract.py`。
 
 旧修复SQL和历史runbook保留为取证。Hosted SQL仍由用户本人手动执行，不因源码中存在迁移而重新执行。任何策略、timer、ARM或写入权限变更都需要对应授权。

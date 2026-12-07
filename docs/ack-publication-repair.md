@@ -22,7 +22,7 @@ These are source-level reproduction results. Production function identities and 
 ## Local verification
 
 ```sh
-PGLITE_REQUIRE_FROM=/ABS/PGLITE-INSTALL/package.json node scripts/test_vps_publish_receipt.cjs \
+PGLITE_REQUIRE_FROM=/ABS/PGLITE-INSTALL/package.json node tests/test_vps_publish_receipt.cjs \
   --candidate supabase/migrations/20260912001000_vps_ack_ingest_conflict_and_legacy_acl_fix.sql
 ```
 

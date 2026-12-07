@@ -24,9 +24,9 @@ Install test-only `jsdom` and `playwright` outside the deployed source tree, or 
 
 ```sh
 node --check assets/app.js
-node --test scripts/test_dashboard_refresh_ui.cjs scripts/test_unified_watchlist_ui.cjs
+node --test tests/test_dashboard_refresh_ui.cjs tests/test_unified_watchlist_ui.cjs
 # DASHBOARD_TEST_OUTPUT must be an absolute directory outside this repository.
-node scripts/test_unified_watchlist_browser.cjs
+node tests/test_unified_watchlist_browser.cjs
 ```
 
 The browser harness starts a loopback-only temporary server, uses a disposable browser context with synthetic records, blocks external requests, checks the complete 0–6 navigation at desktop/tablet/mobile widths, asserts Part 1 buttons and Part 0 columns are not clipped, exercises save/undo/readback/sign-out, captures local screenshots and closes its browser/server. It is not Hosted, production login or VPS acceptance evidence.

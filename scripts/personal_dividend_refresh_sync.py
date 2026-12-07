@@ -105,95 +105,11 @@ def source_failure(error):
     return None
 
 
-def retained_publication(value, as_of):
-    """Hosted source dates may be null, a date, or an aware publication time."""
-    if value is None:return
-    try:
-        if not isinstance(value,str):raise ValueError()
-        if re.fullmatch(r'\d{4}-\d{2}-\d{2}',value):
-            if forward_basis.iso_day(value)>as_of.astimezone(BJ).date().isoformat():raise ValueError()
-        else:
-            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})',value):raise ValueError()
-            stamp=datetime.fromisoformat(value.replace('Z','+00:00'))
-            if stamp>as_of:raise ValueError()
-    except (TypeError,ValueError):raise ValueError('dividend_retained_time_invalid') from None
-
-
-def retained_source(source, stock, as_of):
-    """Validate saved source DTOs, including evidence copies; no source refetch."""
-    keys={'dto_title','header','raw_plan','raw_progress','raw_pretax','dto_code','field','name_map',
-          'published_at','normalization_reason','official_notice','scope_evidence','row_index','distribution_dates'}
-    if (not isinstance(source,dict) or set(source)!=keys or
-        any(not isinstance(source[k],str) for k in ('header','raw_plan','raw_progress','scope_evidence')) or
-        type(source['row_index']) is not int or source['row_index']<0 or
-        not isinstance(source['field'],dict) or not isinstance(source['name_map'],dict) or
-        not isinstance(source['distribution_dates'],dict) or
-        set(source['distribution_dates'])!={'registration','ex_dividend','payment'}):
-        raise ValueError('dividend_retained_basis_invalid')
-    # Legacy DTOs may identify by title/name instead of dto_code (or use .SH).
-    labels=str(source['dto_title'] or '')+' '+str(source['dto_code'] or '')
-    codes=set(re.findall(r'(?<!\d)\d{6}(?!\d)',labels))
-    if codes-{stock['code']} or (stock['code'] not in codes and not (stock.get('name') and stock['name'] in labels)):
-        raise ValueError('dividend_retained_basis_invalid')
-    # Evidence may preserve other dated/undated versions and source annotations.
-    # Validate each source against the saved as-of, not the selected version.
-    retained_publication(source['published_at'],as_of)
-    for value in source['distribution_dates'].values():
-        if value is not None:
-            try:
-                if forward_basis.iso_day(value)!=value:raise ValueError()
-            except ValueError:raise ValueError('dividend_retained_basis_invalid') from None
-
-
 def missing_forward(as_of,reason):
     return {'asOf':as_of,'amount':None,'status':'missing','reason':reason,
             'components':{k:{'year':None,'kind':k,'amount':None,'status':'missing','reason':reason,
                              'amount_scope':'unknown','published_at':None,'source':None,'evidence':[]}
                           for k in ('annual','interim')}}
-
-
-def checked_forward(basis,stock,moment):
-    """Validate the saved automatic DTO at its own observation time, not today's."""
-    from decimal import Decimal
-    invalid='dividend_retained_basis_invalid'
-    if not isinstance(basis,dict) or set(basis)!={'asOf','amount','status','reason','components'}:
-        raise ValueError(invalid)
-    stamp=basis['asOf']
-    if not isinstance(stamp,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})',stamp):
-        raise ValueError('dividend_retained_time_invalid')
-    try: parsed=datetime.fromisoformat(stamp.replace('Z','+00:00'))
-    except ValueError: raise ValueError('dividend_retained_time_invalid') from None
-    if parsed>moment:raise ValueError('dividend_retained_time_invalid')
-    parts=basis['components'];failures=set();total=Decimal(0)
-    if not isinstance(parts,dict) or set(parts)!={'annual','interim'}:raise ValueError(invalid)
-    for kind,part in parts.items():
-        if (not isinstance(part,dict) or set(part)!={'year','kind','amount','status','reason','amount_scope','published_at','source','evidence'}
-            or part['kind']!=kind or (part['year'] is not None and
-                (type(part['year']) is not int or not 1900<=part['year']<=parsed.astimezone(BJ).year))
-            or part['amount_scope'] not in ('distribution','full_year','unknown')
-            or not isinstance(part['evidence'],list) or len(part['evidence'])>200):raise ValueError(invalid)
-        status=part['status'];amount=part['amount']
-        if status in ('implemented','announced','no_distribution'):
-            if (part['year'] is None or part['reason'] is not None or part['amount_scope']!='distribution'
-                or type(amount) not in (int,float) or forward_basis.finite(amount) is None or not 0<=amount<1000000
-                or ((amount==0)!=(status=='no_distribution')) or part['source'] is None or not part['evidence']):raise ValueError(invalid)
-            total+=Decimal(str(amount))
-        else:
-            if (status not in ('conflict','ambiguous','negated','missing') or amount is not None
-                or not isinstance(part['reason'],str) or not 1<=len(part['reason'])<=200):raise ValueError(invalid)
-            failures.add(status)
-        retained_publication(part['published_at'],parsed)
-        if part['source'] is not None:retained_source(part['source'],stock,parsed)
-        for source in part['evidence']:retained_source(source,stock,parsed)
-    expected=next((s for s in ('conflict','ambiguous','negated','missing') if s in failures),'ready')
-    if expected=='ready' and basis['reason']=='invalid_fiscal_period':expected='missing'
-    if basis['status']!=expected:raise ValueError(invalid)
-    if expected=='ready':
-        amount=basis['amount']
-        if (type(amount) not in (int,float) or not 0<=amount<1000000 or total!=Decimal(str(amount))
-            or basis['reason'] is not None):raise ValueError(invalid)
-    elif basis['amount'] is not None or not isinstance(basis['reason'],str) or not 1<=len(basis['reason'])<=200:
-        raise ValueError(invalid)
 
 
 def saved_stocks(adapter,session,stocks):
@@ -224,7 +140,7 @@ def retained_basis(adapter,session,stocks,moment,category):
                forward if isinstance(forward,dict) and forward.get('status')=='ready' else
                actual if isinstance(actual,dict) and actual.get('status')=='ready' else {})
         amount=basis.get('amount')
-        if isinstance(amount,bool) or not isinstance(amount,(int,float)) or not math.isfinite(amount) or not 0<=amount<1000000:
+        if isinstance(amount,bool) or not isinstance(amount,(int,float)) or not math.isfinite(amount) or amount<0:
             raise ValueError('dividend_retained_basis_invalid')
         stamp=basis.get('asOf')
         try:
@@ -232,46 +148,6 @@ def retained_basis(adapter,session,stocks,moment,category):
             parsed=datetime.fromisoformat(stamp.replace('Z','+00:00'))
             if parsed.tzinfo is None or parsed>moment:raise ValueError()
         except (AttributeError,TypeError,ValueError):raise ValueError('dividend_retained_time_invalid') from None
-        # The getter is backed by strict narrow writers; also reject corrupt
-        # ready totals/components rather than accepting a bare numeric value.
-        if manual is None:
-            from decimal import Decimal
-            parts=basis.get('components')
-            if basis.get('reason') is not None or 'reason' not in basis:
-                raise ValueError('dividend_retained_basis_invalid')
-            if basis is forward:
-                checked_forward(basis,next(s for s in stocks if s['code']==stock['code']),moment)
-                parts=list(parts.values())
-            else:
-                from calendar import monthrange
-                end=parsed.astimezone(BJ).date()
-                if (not isinstance(parts,list) or len(parts)>100 or basis.get('source')!=confirmed_basis.SOURCE or end.year<2):
-                    raise ValueError('dividend_retained_basis_invalid')
-                start=end.replace(year=end.year-1,day=min(end.day,monthrange(end.year-1,end.month)[1]))
-                # Check the ORIGINAL paid-cash window, never roll old cash to now.
-                if basis.get('windowStart')!=start.isoformat() or basis.get('windowEnd')!=end.isoformat():
-                    raise ValueError('dividend_retained_basis_invalid')
-                seen=set();code=re.escape(stock['code'])
-                for part in parts:
-                    if (not isinstance(part,dict) or set(part)!={'reportDate','paymentDate','amount','sourceUrl','plan'} or
-                        type(part['amount']) not in (int,float) or forward_basis.finite(part['amount']) is None or part['amount']<=0 or
-                        not isinstance(part['plan'],str) or not 1<=len(part['plan'])<=1200 or
-                        not isinstance(part['sourceUrl'],str) or len(part['sourceUrl'])>300 or
-                        not re.fullmatch(r'https://data\.eastmoney\.com/(?:notices/detail/'+code+r'/AN\d+|yjfp/detail/'+code+r')\.html',part['sourceUrl'])):
-                        raise ValueError('dividend_retained_basis_invalid')
-                    try:
-                        report=forward_basis.iso_day(part['reportDate']);paid=forward_basis.iso_day(part['paymentDate'])
-                    except ValueError:raise ValueError('dividend_retained_basis_invalid') from None
-                    if (report is None or paid is None or report!=part['reportDate'] or paid!=part['paymentDate'] or
-                        not '1900-01-01'<=report<=paid or not start.isoformat()<paid<=end.isoformat() or
-                        (report,paid) in seen):
-                        raise ValueError('dividend_retained_basis_invalid')
-                    seen.add((report,paid))
-            if any(not isinstance(p,dict) or type(p.get('amount')) not in (int,float) or
-                   not math.isfinite(p['amount']) or not 0<=p['amount']<1000000 for p in parts):
-                raise ValueError('dividend_retained_basis_invalid')
-            if sum((Decimal(str(p['amount'])) for p in parts),Decimal(0))!=Decimal(str(amount)):
-                raise ValueError('dividend_retained_basis_invalid')
         stamps.append((parsed,stamp))
     return {'status':'skipped','category':category,
             'published':False,'retainedPrevious':True,'readbackVerified':True,
@@ -324,7 +200,15 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
             basis=previous[code]['forwardBasis']
             if basis is None or basis==missing_forward(None,'not_collected'):
                 basis=missing_forward(as_of,'public_report_unavailable')
-            else:checked_forward(basis,stock,moment)
+            else:
+                if not isinstance(basis,dict) or basis.get('status') not in ('ready','missing','negated','ambiguous','conflict'):
+                    raise ValueError('dividend_retained_basis_invalid')
+                stamp=basis.get('asOf')
+                try:
+                    if not isinstance(stamp,str):raise ValueError()
+                    parsed=datetime.fromisoformat(stamp.replace('Z','+00:00'))
+                    if parsed.tzinfo is None or parsed>moment:raise ValueError()
+                except (TypeError,ValueError):raise ValueError('dividend_retained_time_invalid') from None
             records.append({'code':code,**basis})
     ready_cash={r['code'] for r in actual if r.get('status')=='ready'}
     if any(code not in ready_cash for code in quarantined):raise ValueError('dividend_quarantine_without_confirmed_cash')

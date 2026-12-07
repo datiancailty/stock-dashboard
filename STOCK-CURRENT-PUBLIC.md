@@ -1,6 +1,6 @@
-# Dashboard 公开交接 · v2026.12.07.2
+# Dashboard 公开交接 · v2026.12.07.3
 
-本版发布前瞻分红采集修复的源码，未部署 VPS，未执行线上 SQL。启用混合发布前，需先在 Supabase SQL Editor 手动应用[写入函数迁移](supabase/staged/20261207010000_personal_forward_basis_retention.sql)，再部署后台。现有 VPS 仍使用 `v2026.12.04.1`。
+整批采集失败时，只检查自选股覆盖、所选旧值的金额和时间；单股跳过时按状态和原时间复用已存前瞻值，不再重验历史明细。本次仅发布源码，未改 SQL、未部署 VPS。启用混合发布仍需先应用[上一版写入函数迁移](supabase/staged/20261207010000_personal_forward_basis_retention.sql)；本版未更新运行包清单。
 
 ## 运行边界（北京时间）
 

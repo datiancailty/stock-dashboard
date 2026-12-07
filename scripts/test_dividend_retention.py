@@ -23,18 +23,6 @@ def stored():
                        'confirmedBasis': {'status': 'missing', 'amount': None, 'asOf': None}}]}
 
 
-def cash_stored(as_of=OLD):
-    from test_confirmed_dividend_basis import row as paid_row, notice, coverage
-    rows = [paid_row()]
-    record = m.confirmed_basis.build_confirmed_records(rows, STOCKS, as_of,
-                                                      coverage=coverage(rows, as_of), notices=[notice()])[0]
-    assert record['status'] == 'ready'
-    previous = stored()
-    previous['stocks'][0]['forwardBasis'].update(status='missing', amount=None)
-    previous['stocks'][0]['confirmedBasis'] = {k: v for k, v in record.items() if k != 'code'}
-    return previous
-
-
 class RetentionTests(unittest.TestCase):
     def adapter(self, previous=None):
         previous = stored() if previous is None else previous
@@ -59,7 +47,7 @@ class RetentionTests(unittest.TestCase):
                 batch,_=offline_collect(m.collector,contents=[content_page(notice_content=' ')],
                                         stocks=stocks,now=moment.isoformat())
             return batch
-        for old in (stored()['stocks'][0]['forwardBasis'],None):
+        for old in ({'status': 'ready', 'asOf': stamp}, None):
             state={'code':'600000','forwardBasis':old}; a=self.adapter()
             a.part4_writer_secret=Mock(return_value='synthetic')
             def rpc(w,c,t,name,body):
@@ -78,18 +66,22 @@ class RetentionTests(unittest.TestCase):
             if old:self.assertEqual(state['forwardBasis'],old)
             else:self.assertEqual((state['forwardBasis']['status'],state['forwardBasis']['amount']),('missing',None))
 
-    def test_invalid_skip_metadata_or_previous_dto_blocks_before_writer(self):
+    def test_invalid_skip_metadata_or_previous_basis_blocks_before_writer(self):
         from test_confirmed_dividend_basis import coverage
-        stamp=NOW.isoformat()
-        for skips,rows in [(None,[]),(['600000']*2,[]),(['600001'],[]),(['600000'],[row()]),(['600000'],[])]:
-            with self.subTest(skips=skips,overlap=bool(rows)):
-                previous=stored(); previous['stocks'][0]['forwardBasis']['components']['annual']['amount']=True
-                previous['stocks'][0].update(forwardBasisOverride=1,forwardOverrideAsOf=OLD)
-                a=self.adapter(previous)
-                with self.assertRaisesRegex(ValueError,'dividend_(skipped|retained)_'):
-                    m.sync(adapter=a,now=NOW,publish=True,retain_previous=True,
-                           collect_forward=Mock(return_value=(rows,[],{'coverageComplete':True,'skippedCodes':skips})),
-                           collect_actual=Mock(return_value=([],[],{'asOf':stamp,'confirmedCoverage':coverage([],stamp)})))
+        stamp = NOW.isoformat()
+        valid = stored()['stocks'][0]['forwardBasis']
+        cases = [(skips, rows, valid, 'dividend_skipped_') for skips, rows in
+                 [(None, []), (['600000'] * 2, []), (['600001'], []), (['600000'], [row()])]]
+        for basis in ([], dict(valid, status='unknown'), dict(valid, asOf=None),
+                      dict(valid, asOf='2026-09-10T18:05:00'), dict(valid, asOf='2099-01-01T00:00:00Z')):
+            cases.append((['600000'], [], basis, 'dividend_retained_'))
+        for skips, rows, basis, error in cases:
+            with self.subTest(skips=skips, rows=bool(rows), basis=basis):
+                a = self.adapter({'stocks': [{'code': '600000', 'forwardBasis': basis}]})
+                with self.assertRaisesRegex(ValueError, error):
+                    m.sync(adapter=a, now=NOW, publish=True, retain_previous=True,
+                           collect_forward=Mock(return_value=(rows, [], {'coverageComplete': True, 'skippedCodes': skips})),
+                           collect_actual=Mock(return_value=([], [], {'asOf': stamp, 'confirmedCoverage': coverage([], stamp)})))
                 a.part4_writer_secret.assert_not_called()
 
     def test_mixed_publish_retains_forward_only_and_verifies_getter(self):
@@ -175,7 +167,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_unusable_or_future_previous_data_cannot_be_reported_as_retained(self):
         changes = [('amount', True), ('amount', -1), ('amount', float('nan')),
-                   ('amount', None), ('asOf', None), ('asOf', '2026-09-10T18:05:00'),
+                   ('amount', None), ('amount', '1'), ('amount', float('inf')), ('asOf', None), ('asOf', '2026-09-10T18:05:00'),
                    ('asOf', '2026-10-10T18:05:00+08:00'), ('status', 'conflict')]
         for key, value in changes:
             previous = stored(); previous['stocks'][0]['forwardBasis'][key] = value
@@ -203,177 +195,19 @@ class RetentionTests(unittest.TestCase):
                        collect_forward=Mock(side_effect=error))
             a.private_rpc.assert_not_called(); a.part4_writer_secret.assert_not_called()
 
-    def test_corrupt_ready_components_are_not_usable_previous_data(self):
-        for mutate in (lambda b:b.pop('components'),
-                       lambda b:b['components']['annual'].update(amount=99),
-                       lambda b:b['components']['annual'].update(status='negated'),
-                       lambda b:b.update(reason='invalidated')):
-            previous = stored(); mutate(previous['stocks'][0]['forwardBasis'])
-            a = self.adapter(previous)
-            with self.assertRaisesRegex(ValueError,'dividend_retained_basis_invalid'):
-                m.sync(adapter=a,now=NOW,retain_previous=True,collect_forward=Mock(side_effect=TimeoutError()))
-            a.part4_writer_secret.assert_not_called()
-
-    def test_forward_retention_rejects_invalid_component_metadata(self):
-        mutations = [
-            ('future_publication', lambda p: p.update(published_at='2099-01-01')),
-            ('after_original_asof', lambda p: p.update(published_at='2026-10-01')),
-            ('invalid_publication', lambda p: p.update(published_at='2026-02-30')),
-            ('naive_publication', lambda p: p.update(published_at='2026-06-01T12:00:00')),
-            ('missing_year', lambda p: p.pop('year')),
-            ('boolean_year', lambda p: p.update(year=True)),
-            ('future_year', lambda p: p.update(year=2099)),
-            ('nonzero_no_distribution', lambda p: p.update(status='no_distribution')),
-            ('missing_reason', lambda p: p.pop('reason')),
-            ('empty_source_null_evidence', lambda p: p.update(source={}, evidence=[None])),
-            ('bare_evidence', lambda p: p.update(evidence=[{}])),
-            ('wrong_source_identity', lambda p: p['source'].update(dto_code='600001')),
-            ('wrong_evidence_identity', lambda p: p['evidence'][0].update(dto_code='600001')),
-            ('future_source_publication', lambda p: p['source'].update(published_at='2099-01-01')),
-            ('invalid_source_dates', lambda p: p['source'].update(distribution_dates={})),
-            ('source_row_boolean', lambda p: p['source'].update(row_index=True)),
-        ]
-        for label, mutate in mutations:
-            with self.subTest(label=label):
-                previous = stored(); mutate(previous['stocks'][0]['forwardBasis']['components']['annual'])
-                a = self.adapter(previous)
-                with self.assertRaisesRegex(ValueError, 'dividend_retained_'):
-                    m.sync(adapter=a, now=NOW, publish=True, retain_previous=True,
-                           collect_forward=Mock(side_effect=TimeoutError()))
-                self.assertEqual(a.private_rpc.call_count, 1)
+    def test_batch_selects_manual_then_ready_forward_then_ready_cash(self):
+        stamp = NOW.isoformat()
+        forward = {'status': 'ready', 'amount': 999999.99, 'asOf': stamp}
+        cash = {'status': 'ready', 'amount': 0, 'asOf': OLD}
+        for extra, basis, expected in [({'forwardBasisOverride': 0, 'forwardOverrideAsOf': OLD}, forward, OLD),
+                                       ({}, forward, stamp), ({}, {'status': 'missing'}, OLD)]:
+            with self.subTest(extra=extra, basis=basis):
+                stock = {'code': '600000', 'forwardBasis': basis, 'confirmedBasis': cash, **extra}
+                a = self.adapter({'stocks': [stock]})
+                out = m.sync(adapter=a, now=NOW, retain_previous=True, collect_forward=Mock(side_effect=TimeoutError()))
+                self.assertTrue(out['retainedPrevious'])
+                self.assertEqual(out['retainedAsOf'], expected)
                 a.part4_writer_secret.assert_not_called()
-
-    def test_valid_public_and_legacy_forward_dtos_keep_original_evidence(self):
-        import personal_forward_basis_sync as legacy
-        from test_personal_forward_basis_sync import dto
-        from test_public_forward_basis import report
-        records = [m.forward_basis.build_records([row()], [report('公司计划不派发现金红利。')], STOCKS, OLD)[0],
-                   legacy.build_records([dto()], STOCKS, [], OLD)[0],
-                   legacy.build_records([dto(plans=['本次不分配', '不分配', '不分配'],
-                                             progress=['董事会通过'] * 3)], STOCKS, [], OLD)[0]]
-        for record in records:
-            with self.subTest(amount=record['amount'], source=record['components']['annual']['source']['field']):
-                self.assertEqual(record['status'], 'ready')
-                previous = stored(); previous['stocks'][0]['forwardBasis'] = {k: v for k, v in record.items() if k != 'code'}
-                before = json.dumps(previous, sort_keys=True)
-                a = self.adapter(previous)
-                out = m.sync(adapter=a, now=NOW, publish=True, retain_previous=True,
-                             collect_forward=Mock(side_effect=TimeoutError()))
-                self.assertTrue(out['retainedPrevious']); self.assertFalse(out['published'])
-                self.assertEqual(out['retainedAsOf'], OLD)
-                self.assertEqual(json.dumps(previous, sort_keys=True), before)
-                a.part4_writer_secret.assert_not_called()
-
-    def test_normalizer_multiversion_evidence_can_keep_distinct_source_dates(self):
-        import personal_forward_basis_sync as legacy
-        from test_personal_forward_basis_sync import dto
-        from test_public_forward_basis import report
-        dated = dto(**{'公告日期': ['2026-06-01', '2025-08-20', '2026-08-21']})
-        # Both are valid writer DTOs: one source was undated, one has dates.
-        multi = legacy.build_records([dto(), dated], STOCKS, [], OLD)[0]
-        annual = multi['components']['annual']
-        self.assertEqual(len(annual['evidence']), 2)
-        self.assertNotEqual(annual['evidence'][0]['published_at'], annual['evidence'][1]['published_at'])
-        annotated = copy.deepcopy(multi)
-        # This source fact is not the component's semantic reason (SQL permits it).
-        annotated['components']['annual']['evidence'][1]['normalization_reason'] = 'legacy_source_note'
-        early = row(); early.update(NOTICE_DATE='2026-03-01', ASSIGN_PROGRESS='董事会决议通过')
-        versions = m.forward_basis.build_records([early, row(), row('2025-06-30', '5')], [], STOCKS, OLD)[0]
-        half = row('2026-06-30', '5')
-        half.update(NOTICE_DATE='2026-08-22', EQUITY_RECORD_DATE='2026-08-27', EX_DIVIDEND_DATE='2026-08-28')
-        with_report = m.forward_basis.build_records([row(), half],
-                           [report('每10股派发现金红利5元（含税）。')], STOCKS, OLD)[0]
-        for record in (multi, annotated, versions, with_report):
-            with self.subTest(source=record['components']['annual']['source']['published_at']):
-                self.assertEqual(record['status'], 'ready')
-                previous = stored(); previous['stocks'][0]['forwardBasis'] = {k: v for k, v in record.items() if k != 'code'}
-                before = json.dumps(previous, sort_keys=True)
-                a = self.adapter(previous)
-                try:
-                    out = m.sync(adapter=a, now=NOW, publish=True, retain_previous=True,
-                                 collect_forward=Mock(side_effect=TimeoutError()))
-                except ValueError as error:
-                    self.fail('valid normalizer multi-source DTO rejected: ' + str(error))
-                self.assertTrue(out['retainedPrevious']); self.assertEqual(out['retainedAsOf'], OLD)
-                self.assertFalse(out['published']); a.part4_writer_secret.assert_not_called()
-                self.assertEqual(before, json.dumps(previous, sort_keys=True))
-
-    def test_manual_override_has_priority_over_corrupt_automatic_basis(self):
-        previous = stored(); previous['stocks'][0].update(forwardBasis={'status': 'ready', 'amount': 99},
-                                                        forwardBasisOverride=0, forwardOverrideAsOf=OLD)
-        a = self.adapter(previous)
-        out = m.sync(adapter=a, now=NOW, retain_previous=True, collect_forward=Mock(side_effect=TimeoutError()))
-        self.assertTrue(out['retainedPrevious']); self.assertEqual(out['retainedAsOf'], OLD)
-        a.part4_writer_secret.assert_not_called()
-
-    def test_cash_retention_rejects_invalid_components_window_and_sources(self):
-        mutations = [
-            ('future_payment', lambda b: b['components'][0].update(paymentDate='2099-01-01')),
-            ('after_original_asof', lambda b: b['components'][0].update(paymentDate='2026-10-01')),
-            ('window_start_exclusive', lambda b: b['components'][0].update(paymentDate=b['windowStart'])),
-            ('invalid_report_date', lambda b: b['components'][0].update(reportDate='2025-02-30')),
-            ('report_after_payment', lambda b: b['components'][0].update(reportDate='2026-07-11')),
-            ('noncanonical_payment', lambda b: b['components'][0].update(paymentDate='2026-07-10 00:00:00')),
-            ('missing_window', lambda b: b.pop('windowStart')),
-            ('bad_window_end', lambda b: b.update(windowEnd='2026-10-09')),
-            ('bad_window_start', lambda b: b.update(windowStart='2025-09-11')),
-            ('bare_numeric_component', lambda b: b.update(components=[{'amount': b['amount']}])),
-            ('wrong_url_issuer', lambda b: b['components'][0].update(sourceUrl='https://data.eastmoney.com/yjfp/detail/600001.html')),
-            ('untrusted_url', lambda b: b['components'][0].update(sourceUrl='https://synthetic.invalid/')),
-            ('missing_plan', lambda b: b['components'][0].pop('plan')),
-            ('empty_plan', lambda b: b['components'][0].update(plan='')),
-            ('duplicate_component', lambda b: b.update(components=b['components'] * 2, amount=b['amount'] * 2)),
-            ('zero_cash_component', lambda b: (b.update(amount=0), b['components'][0].update(amount=0))),
-            ('cash_precision', lambda b: (b.update(amount=0.1234567890123), b['components'][0].update(amount=0.1234567890123))),
-        ]
-        for label, mutate in mutations:
-            with self.subTest(label=label):
-                previous = cash_stored(); mutate(previous['stocks'][0]['confirmedBasis'])
-                a = self.adapter(previous)
-                with self.assertRaisesRegex(ValueError, 'dividend_retained_'):
-                    m.sync(adapter=a, now=NOW, publish=True, retain_previous=True,
-                           collect_forward=Mock(side_effect=TimeoutError()))
-                a.part4_writer_secret.assert_not_called()
-
-    def test_valid_cash_retains_original_window_without_rolling_it_forward(self):
-        from test_confirmed_dividend_basis import row as paid_row, notice, coverage
-        cases = [cash_stored()]
-        # Actual producer supports both bound notices and structured F10 URLs.
-        rows = [paid_row()]
-        payments = [{**rows[0], 'ASSIGN_PROGRESS': '实施方案', 'PAY_CASH_DATE': '2026-07-10',
-                     'sourceUrl': 'https://emweb.securities.eastmoney.com/PC_HSF10/BonusFinancing/Index?type=web&code=SH600000'}]
-        structured = m.confirmed_basis.build_confirmed_records(rows, STOCKS, OLD,
-                            coverage=coverage(rows, OLD), payment_rows=payments)[0]
-        for stamp in (OLD, '2024-02-29T00:00:00+08:00'):
-            # Fully covered empty cash is valid zero, including leap-day windows.
-            record = m.confirmed_basis.build_confirmed_records([], STOCKS, stamp, coverage=coverage([], stamp))[0]
-            previous = cash_stored(); previous['stocks'][0]['confirmedBasis'] = {k: v for k, v in record.items() if k != 'code'}
-            cases.append(previous)
-        previous = cash_stored(); previous['stocks'][0]['confirmedBasis'] = {k: v for k, v in structured.items() if k != 'code'}
-        cases.append(previous)
-        for previous in cases:
-            with self.subTest(asof=previous['stocks'][0]['confirmedBasis']['asOf']):
-                before = json.dumps(previous, sort_keys=True)
-                a = self.adapter(previous)
-                out = m.sync(adapter=a, now=NOW, publish=True, retain_previous=True,
-                             collect_forward=Mock(side_effect=TimeoutError()))
-                self.assertTrue(out['retainedPrevious']); self.assertFalse(out['published'])
-                self.assertEqual(out['retainedAsOf'], previous['stocks'][0]['confirmedBasis']['asOf'])
-                self.assertEqual(json.dumps(previous, sort_keys=True), before)
-                a.part4_writer_secret.assert_not_called()
-
-    def test_selected_manual_and_confirmed_fallback_keep_original_dates(self):
-        cases=[]
-        manual=stored();manual['stocks'][0].update(forwardBasisOverride=0,forwardOverrideAsOf=OLD);cases.append(manual)
-        cash=stored();stock=cash['stocks'][0];stock['forwardBasis'].update(status='negated',amount=None)
-        stock['confirmedBasis']={'status':'ready','reason':None,'amount':0,'asOf':OLD,
-             'source':m.confirmed_basis.SOURCE,'components':[],
-             'windowStart':'2025-09-10','windowEnd':'2026-09-10'};cases.append(cash)
-        for previous in cases:
-            before=copy.deepcopy(previous);a=self.adapter(previous)
-            out=m.sync(adapter=a,now=NOW,retain_previous=True,collect_forward=Mock(side_effect=TimeoutError()))
-            self.assertEqual(out['retainedAsOf'],OLD);self.assertEqual(previous,before)
-            a.part4_writer_secret.assert_not_called()
 
     def test_fresh_zero_and_changed_values_replace_old_after_outage_recovers(self):
         import tempfile

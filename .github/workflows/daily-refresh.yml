@@ -1,0 +1,35 @@
+name: Dashboard daily refresh
+
+on:
+  schedule:
+    - cron: '0 8 * * 1-5'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: dashboard-daily-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    # Manual acceptance first; never schedule two writers during cutover.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.DASHBOARD_SCHEDULE_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install requests
+      - name: Publish and verify six stages
+        env:
+          DASHBOARD_USERNAME: ${{ secrets.DASHBOARD_USERNAME }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          PART4_WRITER_SECRET: ${{ secrets.PART4_WRITER_SECRET }}
+          HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          : "${DASHBOARD_USERNAME:?missing secret}" "${DASHBOARD_PASSWORD:?missing secret}" "${PART4_WRITER_SECRET:?missing secret}" "${HITHINK_FINANCE_API_KEY:?missing secret}"
+          python3 scripts/dashboard_refresh_sync.py --publish

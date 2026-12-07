@@ -302,26 +302,29 @@ class RetentionTests(unittest.TestCase):
             m.sync(adapter=a,now=n,publish=True,retain_previous=True,collect_forward=fc,collect_actual=ac,evidence_root=Path(folder).resolve())
         self.assertEqual(a.private_rpc.call_count,3)
 
-    def test_retained_run_does_not_advance_daily_success_and_recovery_does(self):
-        import tempfile
-        from pathlib import Path
-        import dashboard_refresh_daily as daily
+    def test_retained_run_reports_partial_health_and_recovery_reports_ok(self):
+        from dashboard_refresh_health import HealthReporter
         import dashboard_refresh_sync as chain
-        with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder).resolve();path=root/'state.json'
-            daily.save_state(path,{'successfulDate':'2026-10-08'})
-            def stage(name,*args):
-                if name=='forward':return {'status':'skipped','category':'timeout','published':False,'retainedPrevious':True,'readbackVerified':True,'retainedAsOf':OLD}
-                return {'status':'ok','published':True,'readbackVerified':True}
-            with patch.object(chain,'run_stage',side_effect=stage):
-                result=daily.run_once(state_dir=root,publish=True,now=NOW,release_check=lambda:'synthetic',refresh_fn=lambda publish:chain.run_refresh(publish))
-            self.assertEqual(result['status'],'error');self.assertFalse(result['published'])
-            self.assertEqual(daily.read_state(path)['successfulDate'],'2026-10-08')
-            self.assertTrue(result['stages']['forward']['retainedPrevious'])
-            with patch.object(chain,'run_stage',return_value={'status':'ok','published':True,'readbackVerified':True}):
-                result=daily.run_once(state_dir=root,publish=True,now=NOW.replace(day=12),release_check=lambda:'synthetic',refresh_fn=lambda publish:chain.run_refresh(publish))
-            self.assertEqual(result['status'],'ok')
-            self.assertEqual(daily.read_state(path)['successfulDate'],'2026-10-12')
+
+        def stage(name,*args):
+            if name=='forward':return {'status':'skipped','category':'timeout','published':False,'retainedPrevious':True,'readbackVerified':True,'retainedAsOf':OLD}
+            return {'status':'ok','published':True,'readbackVerified':True}
+
+        reporter=HealthReporter(adapter=object(),now=NOW)
+        with patch.object(chain,'run_stage',side_effect=stage), patch.object(reporter,'emit'):
+            result=chain.run_refresh(True,reporter)
+        self.assertEqual(result['status'],'error');self.assertFalse(result['published'])
+        self.assertTrue(result['stages']['forward']['retainedPrevious'])
+        self.assertEqual(reporter.payload['status'],'partial')
+        self.assertEqual(reporter.payload['stages']['forward']['status'],'skipped')
+        self.assertFalse(reporter.payload['stages']['forward']['published'])
+
+        reporter=HealthReporter(adapter=object(),now=NOW.replace(day=12))
+        with patch.object(chain,'run_stage',return_value={'status':'ok','published':True,'readbackVerified':True}), patch.object(reporter,'emit'):
+            result=chain.run_refresh(True,reporter)
+        self.assertEqual(result['status'],'ok');self.assertTrue(result['published'])
+        self.assertEqual(reporter.payload['status'],'ok')
+        self.assertEqual(reporter.payload['targetDate'],'2026-10-12')
 
     def test_unattested_skips_or_other_stage_skips_cannot_claim_retention(self):
         import subprocess

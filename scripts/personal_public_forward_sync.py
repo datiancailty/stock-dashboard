@@ -13,6 +13,7 @@ from time import monotonic, sleep
 from dashboard_diagnostics import emit
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
+from dashboard_private_session import runtime_dir
 import public_forward_basis as basis
 from part4_official_announcement_sync import SyncError
 BJ=ZoneInfo('Asia/Shanghai')
@@ -20,7 +21,7 @@ ROOT=Path(__file__).resolve().parents[1]
 EVIDENCE_ROOT=Path.home()/'.hermes/workspace/stock-dashboard-private-runtime'
 
 def _private_evidence_root():
- root=EVIDENCE_ROOT
+ root=runtime_dir() or EVIDENCE_ROOT
  if not root.is_absolute() or any(p.is_symlink() for p in (root,*root.parents)):
   raise ValueError('forward_basis_evidence_path_invalid')
  root.mkdir(mode=0o700,exist_ok=True)

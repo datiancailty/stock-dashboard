@@ -17,29 +17,90 @@ from typing import Any
 from urllib.parse import urlparse
 import requests
 
-import os,stat,time,fcntl
+import os, stat, time, fcntl, tempfile
 from pathlib import Path
 from contextlib import contextmanager
-@contextmanager
-def session_lock(root=None,timeout=75):
-    root=Path(root or Path.home()/'.hermes/workspace/stock-dashboard-private-runtime')
-    if any(p.is_symlink() for p in (root,*root.parents)):raise ValueError('session_lock_invalid')
-    root.mkdir(parents=True,mode=0o700,exist_ok=True)
-    info=root.stat()
-    if info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o700:raise ValueError('session_lock_invalid')
-    fd=os.open(root/'auth-session.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
-    try:
-        info=os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:raise ValueError('session_lock_invalid')
-        deadline=time.monotonic()+timeout
-        while True:
-            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
-            except BlockingIOError:
-                if time.monotonic()>=deadline:raise ValueError('session_lock_timeout') from None
-                time.sleep(0.1)
-        yield
-    finally:os.close(fd)
 
+
+def _runtime_path() -> Path | None:
+    override = os.environ.get('DASHBOARD_RUNTIME_DIR')
+    if override is not None:
+        return Path(override)
+    if os.environ.get('GITHUB_ACTIONS') == 'true' or _env_session():
+        return Path(tempfile.gettempdir()).resolve() / 'stock-dashboard-runtime'
+    return None
+
+
+@contextmanager
+def _private_directory(root: Path):
+    # Walk relative to pinned directory descriptors, never resolving links.
+    if not root.is_absolute() or '..' in root.parts or len(root.parts) < 2:
+        raise ValueError('session_lock_invalid')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open('/', flags)
+    try:
+        try:
+            for part in root.parts[1:]:
+                info = os.fstat(fd)
+                if (info.st_uid not in (0, os.getuid()) or
+                        (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+                    raise ValueError('session_lock_invalid')
+                try:
+                    child = os.open(part, flags, dir_fd=fd)
+                except FileNotFoundError:
+                    try:
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                    except FileExistsError:
+                        pass  # Another collector may have just created it.
+                    child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise ValueError('session_lock_invalid')
+        except OSError:
+            raise ValueError('session_lock_invalid') from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def runtime_dir() -> Path | None:
+    """Validated per-job directory for collectors, or None for local defaults."""
+    root = _runtime_path()
+    if root is not None:
+        with _private_directory(root):
+            pass
+    return root
+
+
+@contextmanager
+def session_lock(root=None, timeout=75):
+    if root is None:
+        root = _runtime_path() or Path.home() / '.hermes/workspace/stock-dashboard-private-runtime'
+    with _private_directory(Path(root)) as parent:
+        try:
+            flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open('auth-session.lock', flags, 0o600, dir_fd=parent)
+        except OSError:
+            raise ValueError('session_lock_invalid') from None
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                    stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                raise ValueError('session_lock_invalid')
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise ValueError('session_lock_timeout') from None
+                    time.sleep(0.1)
+            yield
+        finally:
+            os.close(fd)
 
 PAGE_ORIGIN = "https://datiancailty.github.io"
 
@@ -95,7 +156,36 @@ def config_path(worker_dir: Path) -> Path:
     return worker_dir / CONFIG_NAME
 
 
+def _env_session() -> bool:
+    return os.environ.get('GITHUB_ACTIONS') == 'true' or any(
+        name in os.environ for name in ('DASHBOARD_ACCESS_TOKEN', 'DASHBOARD_USERNAME', 'DASHBOARD_PASSWORD'))
+
+
+def _public_anon_key() -> str:
+    key = os.environ.get('SUPABASE_ANON_KEY', '').strip()
+    if not key:
+        try:
+            text = (Path(__file__).parent.parent / 'assets/runtime-config.js').read_text(encoding='utf-8')
+        except (OSError, UnicodeError):
+            raise WorkerError('worker_config_invalid') from None
+        matches = re.findall(r'''\banonKey\s*:\s*(["'])([A-Za-z0-9._-]{1,512})\1''', text)
+        if len(matches) != 1:
+            raise WorkerError('worker_config_invalid')
+        key = matches[0][1]
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,512}', key):
+        raise WorkerError('worker_config_invalid')
+    return key
+
+
 def load_config(worker_dir: Path) -> dict[str, str]:
+    if _env_session():
+        username = ''
+        if not os.environ.get('DASHBOARD_ACCESS_TOKEN'):
+            if not os.environ.get('DASHBOARD_PASSWORD'):
+                raise WorkerError('worker_credentials_missing')
+            username = canonical_username(os.environ.get('DASHBOARD_USERNAME', ''))
+        return {'authMode': 'environment', 'supabaseUrl': EXPECTED_SUPABASE_URL,
+                'supabaseAnonKey': _public_anon_key(), 'username': username}
     path = config_path(worker_dir)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -136,12 +226,6 @@ def load_config(worker_dir: Path) -> dict[str, str]:
 
 
 def keychain_read(service: str, account: str) -> str:
-    if "DASHBOARD_SECRET_DIR" in os.environ:
-        from dashboard_secret_store import SecretStoreError, read
-        try:
-            return read(service, account)
-        except SecretStoreError as error:
-            raise WorkerError(str(error)) from None
     completed = subprocess.run(
         ["security", "find-generic-password", "-a", account, "-s", service, "-w"],
         capture_output=True,
@@ -156,13 +240,6 @@ def keychain_read(service: str, account: str) -> str:
 
 
 def keychain_write(service: str, account: str, value: str) -> None:
-    if "DASHBOARD_SECRET_DIR" in os.environ:
-        from dashboard_secret_store import SecretStoreError, write
-        try:
-            write(service, account, value)
-        except SecretStoreError as error:
-            raise WorkerError(str(error)) from None
-        return
     if not value or "\n" in value or "\r" in value or "\x00" in value:
         raise WorkerError("worker_refresh_token_invalid")
     # ``security -w`` reads from its controlling terminal rather than ordinary
@@ -236,13 +313,6 @@ def keychain_write(service: str, account: str, value: str) -> None:
 
 
 def keychain_delete(service: str, account: str) -> None:
-    if "DASHBOARD_SECRET_DIR" in os.environ:
-        from dashboard_secret_store import SecretStoreError, delete
-        try:
-            delete(service, account)
-        except SecretStoreError as error:
-            raise WorkerError(str(error)) from None
-        return
     subprocess.run(
         ["security", "delete-generic-password", "-a", account, "-s", service],
         capture_output=True,
@@ -286,6 +356,16 @@ def login_request(supabase_url: str, username: str, password: str) -> dict[str, 
 
 
 def refresh_session(config: dict[str, str]) -> str:
+    if config.get('authMode') == 'environment':
+        token = os.environ.get('DASHBOARD_ACCESS_TOKEN')
+        if not token:
+            password = os.environ.get('DASHBOARD_PASSWORD')
+            if not password:
+                raise WorkerError('worker_credentials_missing')
+            token = login_request(EXPECTED_SUPABASE_URL, config['username'], password)['access_token']
+        if not token or not token.isascii() or not token.isprintable() or ' ' in token:
+            raise WorkerError('auth_service_invalid_session')
+        return token
     refresh_token = keychain_read(config["keychainService"], config["keychainAccount"])
     try:
         response = requests.post(

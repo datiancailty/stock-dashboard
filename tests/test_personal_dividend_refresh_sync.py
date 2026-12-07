@@ -76,7 +76,11 @@ class DividendWriterTests(unittest.TestCase):
  def test_dryrun_never_loads_writer_or_publishes(self):
   m,a,n,f,c,fc,ac=self.fixture()
   with tempfile.TemporaryDirectory() as d,patch.object(m.forward_basis,'build_records',return_value=f),patch.object(m.confirmed_basis,'build_confirmed_records',return_value=c):
-   out=m.sync(adapter=a,now=n,collect_forward=fc,collect_actual=ac,evidence_root=Path(d).resolve())
+   root=Path(d).resolve()/'runtime';home=root.parent/'empty-home'
+   with patch.dict('os.environ',{'GITHUB_ACTIONS':'true','DASHBOARD_RUNTIME_DIR':str(root),'HOME':str(home)},clear=True):
+    out=m.sync(adapter=a,now=n,collect_forward=fc,collect_actual=ac)
+   self.assertFalse(home.exists());self.assertEqual(root.stat().st_mode & 0o777,0o700)
+   self.assertEqual([p.stat().st_mode & 0o777 for p in root.glob('confirmed-dividend-*/normalized-inputs.json')],[0o600])
   self.assertFalse(out['published']);self.assertEqual(out['usableCount'],1);a.part4_writer_secret.assert_not_called();a.private_rpc.assert_not_called()
  def test_both_collections_finish_before_first_write_and_exact_readback(self):
   m,a,n,f,c,fc,ac=self.fixture();saved={};names=[]

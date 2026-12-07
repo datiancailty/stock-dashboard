@@ -112,6 +112,8 @@ def read_hithink_key(path=None):
     value = os.environ.get('HITHINK_FINANCE_API_KEY', '').strip()
     if value:
         return value
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        raise DataSourceError('hithink_credential_unavailable')
     path = Path(path or Path.home()/'Library/Application Support/hithink-finance/credentials.env')
     # Validate every existing path component against symlink redirection.
     if any(p.is_symlink() for p in (path, *path.parents)):

@@ -7,6 +7,41 @@ class RefreshTests(unittest.TestCase):
   p=SCRIPTS/'dashboard_refresh_sync.py'
   self.assertTrue(p.exists(),'combined independent refresh entrypoint missing')
   spec=importlib.util.spec_from_file_location('refresh_test',p); m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+ def test_actions_session_is_masked_before_health_and_all_six_children(self):
+  import io, subprocess, copy
+  from contextlib import nullcontext
+  import dashboard_private_session as auth
+  from dashboard_refresh_health import HealthReporter
+  import part4_official_announcement_sync as adapter
+  m=self.module()
+  for supplied in (False,True):
+   token='synthetic_token'; env={'DASHBOARD_USERNAME':'unit','DASHBOARD_PASSWORD':'synthetic_password','GITHUB_ACTIONS':'true','SUPABASE_ANON_KEY':'synthetic-public'}
+   if supplied:env['DASHBOARD_ACCESS_TOKEN']=token
+   events=[]; health={}
+   class Output(io.StringIO):
+    def flush(self):events.append(('flush',self.getvalue()))
+   def login(*args):
+    events.append('login');return {'access_token':token,'refresh_token':'unused'}
+   def rpc(w,c,t,name,body):
+    self.assertEqual(t,token);events.append('health')
+    if name=='personal_sync_refresh_health':health.update(copy.deepcopy(body['p_health']))
+    return health
+   def child(cmd,child_env):
+    self.assertEqual(child_env['DASHBOARD_ACCESS_TOKEN'],token);self.assertNotIn('DASHBOARD_PASSWORD',child_env)
+    self.assertNotIn(token,str(cmd));events.append('child')
+    return subprocess.CompletedProcess(cmd,0,json.dumps({'status':'ok','published':True,'category':'synthetic_password'}),'')
+   with patch.dict(m.os.environ,env,clear=True),patch.object(auth,'login_request',side_effect=login) as authenticate,patch.object(auth,'session_lock',return_value=nullcontext()),patch.object(adapter,'private_rpc',side_effect=rpc),patch.object(adapter,'part4_writer_secret',return_value='unit'),patch.object(m,'_run_child',side_effect=child),patch('sys.stdout',Output()):
+    result=m.run_refresh(True,HealthReporter(adapter=adapter));self.assertEqual(dict(m.os.environ),env)
+   self.assertEqual(result['status'],'ok');self.assertNotIn('synthetic_password',json.dumps(result))
+   self.assertEqual(authenticate.call_count,0 if supplied else 1);self.assertEqual(events.count('child'),6)
+   prefix=[] if supplied else ['login']
+   self.assertEqual(events[:len(prefix)+2],prefix+[('flush','::add-mask::synthetic_token\n'),'health'])
+ def test_cli_initial_failure_does_not_print_exception(self):
+  import io
+  m=self.module();out=io.StringIO()
+  with patch.object(m,'run_refresh',side_effect=RuntimeError('synthetic_private')),patch('sys.argv',['refresh','--publish']),patch('sys.stdout',out):
+   self.assertEqual(m.main(),2)
+  self.assertEqual(json.loads(out.getvalue())['status'],'error');self.assertNotIn('synthetic_private',out.getvalue())
  def test_news_and_evaluations_continue_on_notice_failure(self):
   m=self.module();called=[]
   def stage(name,args,publish):

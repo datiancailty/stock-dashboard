@@ -4,7 +4,7 @@ import unittest,json
 from datetime import datetime
 from unittest.mock import Mock
 import dashboard_data_sources as sources
-import dashboard_refresh_daily as daily
+import dashboard_refresh_health as daily
 class CompletionTests(unittest.TestCase):
  def test_historical_ready_time_may_be_cached_when_exact_last_session_is_current(self):
   import personal_technical_snapshot_sync as tech
@@ -63,15 +63,8 @@ class CompletionTests(unittest.TestCase):
   got=sources.parse_hithink_quotes(body,['600000'],now,'2026-09-09')
   self.assertEqual(got['quoteTimestampKind'],'provider_ready_time')
   self.assertIsNone(got['exchangeQuoteDate'])
- def test_boot_after_multiple_days_catches_up_without_historical_replay(self):
-  now=datetime.fromisoformat('2026-09-14T09:00:00+08:00')
-  self.assertEqual(daily.target_slot(now),'2026-09-11')
-  self.assertIsNone(daily.due_reason(now,{'attemptedDate':'2026-09-09'}))
-  self.assertEqual(daily.due_reason(now,{'attemptedDate':'2026-09-11'}),'already_attempted')
- def test_weekend_boot_catches_up_to_friday_only(self):
-  now=datetime.fromisoformat('2026-09-13T09:00:00+08:00')
-  self.assertEqual(daily.target_slot(now),'2026-09-11')
-  self.assertIsNone(daily.due_reason(now,{}))
+ def test_weekend_health_slot_is_last_friday(self):
+  self.assertEqual(daily.target_slot(datetime.fromisoformat('2026-09-13T09:00:00+08:00')),'2026-09-11')
  def test_weekday_slot_boundary_moves_to_16_00(self):
   self.assertEqual(daily.target_slot(datetime.fromisoformat('2026-09-10T15:59:59+08:00')),'2026-09-09')
   self.assertEqual(daily.target_slot(datetime.fromisoformat('2026-09-10T16:00:00+08:00')),'2026-09-10')

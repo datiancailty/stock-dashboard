@@ -33,9 +33,52 @@ class SharedPrivateSessionTests(unittest.TestCase):
         frozen = json.loads((Path(__file__).parent / 'fixtures/shared_runtime_7e378a41.json').read_text())
         for name, source in frozen['modules']['plus_strategy_worker']['functions'].items():
             with self.subTest(function=name):
-                self.assertEqual(ast.dump(ast.parse(inspect.getsource(getattr(session, name)))),
-                                 ast.dump(ast.parse(source)))
+                actual = ast.parse(inspect.getsource(getattr(session, name)))
+                expected = ast.parse(source)
+                # Compare the complete local paths, apart from the added env
+                # dispatch and the deliberately retired file-store dispatch.
+                if name in ('load_config', 'refresh_session'):
+                    actual.body[0].body.pop(0)
+                if name in ('keychain_read', 'keychain_write', 'keychain_delete'):
+                    expected.body[0].body.pop(0)
+                self.assertEqual(ast.dump(actual), ast.dump(expected))
 
+    def test_ephemeral_auth_never_uses_local_config_or_keychain(self):
+        import os
+        import dashboard_private_session as session
+        env = dict(DASHBOARD_USERNAME='Owner-A', DASHBOARD_PASSWORD='synthetic pass ',
+                   DASHBOARD_ACCESS_TOKEN='synthetic-token', SUPABASE_ANON_KEY='synthetic-public')
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(Path, 'read_text', side_effect=AssertionError('file read')), \
+                patch.object(session, 'keychain_read', side_effect=AssertionError('keychain read')), \
+                patch.object(session, 'keychain_write', side_effect=AssertionError('keychain write')), \
+                patch.object(session, 'login_request', return_value={'access_token': 'synthetic-new', 'refresh_token': 'discard'}) as login:
+            cfg = session.load_config(Path('/unused'))
+            self.assertEqual(session.refresh_session(cfg), 'synthetic-token')
+            login.assert_not_called()
+            del os.environ['DASHBOARD_ACCESS_TOKEN']
+            self.assertEqual(session.refresh_session(session.load_config(Path('/unused'))), 'synthetic-new')
+            login.assert_called_once_with(session.EXPECTED_SUPABASE_URL, 'owner-a', 'synthetic pass ')
+            del os.environ['DASHBOARD_USERNAME']
+            with self.assertRaises(session.WorkerError):
+                session.load_config(Path('/unused'))
+
+    def test_token_only_uses_literal_public_js_key_without_executing_js(self):
+        import os
+        import dashboard_private_session as session
+        with patch.dict(os.environ, {'DASHBOARD_ACCESS_TOKEN': 'synthetic-token'}, clear=True), \
+                patch.object(Path, 'read_text', autospec=True) as read:
+            read.return_value = 'window.CONFIG=Object.freeze({anonKey:"sb_publishable_synthetic"});'
+            cfg = session.load_config(Path('/unused'))
+            self.assertEqual(read.call_args.args[0].parts[-2:], ('assets', 'runtime-config.js'))
+            self.assertEqual(cfg['supabaseAnonKey'], 'sb_publishable_synthetic')
+            self.assertEqual(session.refresh_session(cfg), 'synthetic-token')
+            for malformed in ['{anonKey: compute()}', '{anonKey:"one",anonKey:"two"}']:
+                read.return_value = malformed
+                with self.assertRaisesRegex(session.WorkerError, '^worker_config_invalid$'):
+                    session.load_config(Path('/unused'))
+
+    @patch.dict('os.environ', {}, clear=True)
     def test_config_keeps_owner_binding_and_rejects_credentials(self):
         import json
         import tempfile
@@ -79,11 +122,43 @@ class SharedPrivateSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(session.WorkerError, '^private_service_invalid_response$'):
                 session.private_rpc(cfg, 'synthetic-a', 'personal_get_part1', {})
 
+    def test_runtime_dir_and_lock_share_an_owner_only_actions_root(self):
+        import os
+        import tempfile
+        import dashboard_private_session as session
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            base = Path(directory).resolve()
+            self.assertIsNone(session.runtime_dir())
+            os.environ.update(GITHUB_ACTIONS='true')
+            with patch.object(tempfile, 'gettempdir', return_value=str(base)):
+                root = session.runtime_dir()
+            self.assertEqual(root, base / 'stock-dashboard-runtime')
+            os.environ['DASHBOARD_RUNTIME_DIR'] = str(root)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            with session.session_lock():
+                self.assertTrue((root / 'auth-session.lock').is_file())
+            link = base / 'link'
+            link.symlink_to(root)
+            os.environ['DASHBOARD_RUNTIME_DIR'] = str(link / 'nested')
+            with self.assertRaisesRegex(ValueError, 'session_lock_invalid'):
+                session.runtime_dir()
+            os.environ['DASHBOARD_RUNTIME_DIR'] = str(root)
+            lock = root / 'auth-session.lock'
+            lock.unlink()
+            lock.symlink_to(base / 'untouched')
+            with self.assertRaisesRegex(ValueError, 'session_lock_invalid'):
+                with session.session_lock():
+                    self.fail('followed lock symlink')
+            self.assertFalse((base / 'untouched').exists())
+            root.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'session_lock_invalid'):
+                session.runtime_dir()
+
     def test_real_lock_excludes_overlap_and_releases_after_exception(self):
         import tempfile
         import dashboard_private_session as session
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / 'lock'
+            root = Path(directory).resolve() / 'lock'
             with self.assertRaisesRegex(RuntimeError, 'synthetic failure'):
                 with session.session_lock(root):
                     with self.assertRaisesRegex(ValueError, 'session_lock_timeout'):

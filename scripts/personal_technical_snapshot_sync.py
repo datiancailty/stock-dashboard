@@ -6,6 +6,7 @@ A new trusted RPC migration and separate authorization are required to publish.
 """
 from __future__ import annotations
 from datetime import datetime, date
+from dashboard_private_session import runtime_dir
 import dashboard_data_sources as source
 from dashboard_technical_indicators import compute_boll, position_item
 
@@ -60,7 +61,7 @@ def collect(stocks, now, *, request=None, key_reader=None, cache_dir=None, sleep
     first=dates[0]
     start=int(datetime.fromisoformat(first).replace(tzinfo=source.BJ).timestamp()*1000)
     end=int(datetime.fromisoformat(last).replace(hour=23,minute=59,second=59,tzinfo=source.BJ).timestamp()*1000)
-    root=Path(cache_dir or Path.home()/'.hermes/workspace/stock-dashboard-private-runtime/technical-source-cache')
+    root=Path(cache_dir) if cache_dir is not None else (runtime_dir() or Path.home()/'.hermes/workspace/stock-dashboard-private-runtime')/'technical-source-cache'
     if any(p.is_symlink() for p in (root,*root.parents)):raise ValueError('technical_cache_invalid')
     root.mkdir(parents=True,mode=0o700,exist_ok=True)
     info=root.stat()

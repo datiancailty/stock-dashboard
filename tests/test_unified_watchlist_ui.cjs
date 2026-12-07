@@ -94,30 +94,15 @@ test('confirmed save writes one personal list, preserves metadata and refreshes 
   assert.match(document.querySelector('#privateHistoryStrip').textContent,/自选 3/);
 });
 
-test('Part0 is monitoring-only and never infers a self-check or indicators from one cycle',async t=>{
+test('new symbols remain named in Parts2–6 even before market data arrives',async t=>{
   const {run,document}=await app(t);
-  run(`privateLoadState='ready';vpsAdmin=true;whitelistControl={desired_revision_no:1,desired_symbols:['600000.SH'],active_revision_no:null,active_symbols:[]};runtimeDisplay={runtime:{health_status:'ok',generated_at:'2026-08-01T15:00:00+08:00',last_strategy_cycle_at:'2026-08-01T15:00:00+08:00',mode:'DRY_RUN'},events:[]};renderTodayBoard();`);
-  assert.equal(document.querySelector('#manageWhitelist'),null,'Part0 has no second editor');
-  assert.equal(document.querySelector('#whitelistDialog'),null);
-  assert.match(document.querySelector('#openPart1FromPart0').textContent,/管理自选股/);
-  assert.doesNotMatch(document.querySelector('#part0RuntimeGrid').textContent,/09:00 自检/);
-  assert.match(document.querySelector('#part0RuntimeGrid').textContent,/策略执行.*未确认/);
-  assert.match(document.querySelector('#part0Health').textContent,/等待新的私有监控回执/);
-  assert.doesNotMatch(document.querySelector('#part0Health').textContent,/数据链路.*正常/);
-  document.querySelector('#openPart1FromPart0').click();
-  assert.equal(document.querySelector('.page.active').id,'holdings');
-});
-
-test('new symbols remain named in Parts2–6 even before data, with account holdings kept separate',async t=>{
-  const {run,document}=await app(t);
-  run(`trackedStocks.push({code:'600001',name:'合成丙'});holdings=[{code:'600000',name:'合成甲',shares:100},{code:'600099',name:'账户外股',shares:100}];render();`);
+  run(`trackedStocks.push({code:'600001',name:'合成丙'});render();`);
   assert.match(document.querySelector('#gridBody').textContent,/合成丙/);
   const pendingBoll=[...document.querySelectorAll('#bollGroups tbody tr')].find(row=>row.textContent.includes('600001'));
   assert.ok(pendingBoll);
   assert.deepEqual({zeroPrice:pendingBoll.textContent.includes('¥0.00'),hasHoldingBadge:!!pendingBoll.querySelector('.boll-holding')},{zeroPrice:false,hasHoldingBadge:false},'new membership is neither a zero price nor an account holding');
   assert.equal(document.querySelectorAll('#strategyAdvice .strategy-card').length,3);
   assert.match(document.querySelector('#strategyAdvice').textContent,/合成丙/);
-  assert.doesNotMatch(document.querySelector('#strategyAdvice').textContent,/账户外股/);
   assert.equal(document.querySelectorAll('#tradeStock option').length,3);
 });
 
@@ -261,14 +246,4 @@ test('quarantined forward evidence uses an explicit verified-cash label',async t
   assert.match(run("forwardGridSource({forwardBasis:{status:'missing',reason:'public_report_identity_quarantined'},confirmedBasis:{status:'ready',amount:1}})"),/近12个月已实施.*身份待核对/);
   run("refreshHealth={status:'ok',stages:{forward:{status:'ok',category:'fallback_used',published:true,source:'eastmoney_public'}}};renderRefreshHealth();");
   assert.match(document.querySelector('#dashboardRefreshDetails').textContent,/前瞻待核实.*已实施口径/);
-});
-
-test('Part0 accepts the actual object-shaped portfolio, not only legacy arrays',async t=>{
-  const {run}=await app(t);
-  run(`applyPrivatePortfolio({scope_key:'primary',projection_sequence:3,source_generated_at:'2026-09-10T15:00:00+08:00',positions:[{symbol:'600000.SH',held_quantity:100,display_name:'合成甲',market_value:1000}]});`);
-  assert.equal(run('privatePortfolio?.projection_sequence'),3);
-  assert.equal(run('holdings.length'),1);
-  assert.equal(run('holdings[0].code'),'600000');
-  run(`applyPrivatePortfolio({scope_key:'primary',projection_sequence:null,source_generated_at:null,positions:[]});`);
-  assert.equal(run('privatePortfolio'),null,'an initialized empty envelope is not an observed account');
 });

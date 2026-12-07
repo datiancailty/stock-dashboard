@@ -212,8 +212,8 @@ def query_public_notices(stocks, since, *, now=None):
 def sync(*, publish: bool = False, query_fn=None, clock=None) -> dict:
     """Read only Part1/Part5; stage everything in memory, publish once or not at all.
 
-    Dry-run still needs the private session and search credential, but never
-    loads the writer secret, changes metadata or writes files. CLI summaries
+    Dry-run needs the private session, but the default public notice index
+    needs no search credential. Dry-run never loads the writer secret or publishes. CLI summaries
     deliberately exclude symbols, articles, RPC bodies and exception details.
     """
     clock = clock or (lambda: datetime.now(BJ))

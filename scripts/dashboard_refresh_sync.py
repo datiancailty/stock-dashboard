@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Candidate local refresh chain. Defaults read-only; NOT installed in launchd.
+"""Private six-stage dashboard refresh. Defaults to a read-only audit.
 
-After manual hosted migrations + readback + explicit authorization, --publish
-refreshes official notices, quotes, news, latest-period basis and recommendation
-outcomes independently. No Codex, profile mutation, GitHub writes or trading.
-Existing part4-daily schedule is not changed by creating/running this file.
+--publish uses the existing private writers and verified health RPCs only.
 """
 from __future__ import annotations
 import argparse,json,os,re,signal,subprocess,sys
 from datetime import datetime,timedelta
+from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from dashboard_refresh_health import HealthReporter,current_release
+from dashboard_refresh_health import HealthReporter,current_release,error_category
 ROOT=Path(__file__).resolve().parents[1]
 BJ=ZoneInfo('Asia/Shanghai')
 STAGE_TIMEOUT_SECONDS=900
@@ -29,8 +27,11 @@ def _run_child(command,env):
    raise
   return subprocess.CompletedProcess(command,child.returncode,stdout,stderr)
 
-def run_stage(name,args,publish):
+def run_stage(name,args,publish,*,access_token=None):
  env=os.environ.copy()
+ if access_token is not None:
+  env['DASHBOARD_ACCESS_TOKEN']=access_token
+  env.pop('DASHBOARD_PASSWORD',None)
  # Default Dashboard data jobs never receive MX credentials. Broker/account
  # integration lives in a separate VPS process and is not modified here.
  env.pop('MX_APIKEY',None)
@@ -46,7 +47,7 @@ def run_stage(name,args,publish):
   ok=result.returncode==0 and payload.get('status') in accepted
   published=payload.get('published') is True
   category=payload.get('category','complete' if ok else 'stage_failed')
-  if not isinstance(category,str) or not re.fullmatch('[a-z][a-z0-9_]{0,119}',category) or (env.get('MX_APIKEY') and env['MX_APIKEY'] in category):category='stage_failed'
+  if category not in ('forward_rpc_result_unknown','stage_failed'):category=error_category(category)
   if publish and not published:ok=False
   if ok and payload.get('fallbackReasons'):category='fallback_used'
   # Only the dividend producer may attest to a read-only last-good retention.
@@ -94,6 +95,18 @@ def run_refresh(publish=False,health_reporter=None,stage_callback=None):
  'recommendations':['scripts/personal_recommendation_eval_sync.py'],
  }
  stages={}
+ stage_runner=run_stage
+ if any(key in os.environ for key in ('DASHBOARD_PASSWORD','DASHBOARD_ACCESS_TOKEN','DASHBOARD_USERNAME')):
+  import part4_official_announcement_sync as adapter
+  session=adapter.load_private_session()
+  token=session[2]
+  if not isinstance(token,str) or not token or any(ord(c)<33 or ord(c)>126 for c in token):
+   raise ValueError('private_session_invalid')
+  # Only Actions consumes workflow commands; never echo a bearer to a local terminal.
+  if os.environ.get('GITHUB_ACTIONS')=='true':
+   print('::add-mask::'+token.replace('%','%25'),flush=True)
+  stage_runner=partial(run_stage,access_token=token)
+  if health_reporter is not None:health_reporter.session=session
  if health_reporter is not None:health_reporter.start()
  for name,args in commands.items():
   running={'status':'running','category':'running','published':False}
@@ -102,7 +115,7 @@ def run_refresh(publish=False,health_reporter=None,stage_callback=None):
   # Public forward collector now proves its own full official-source scan;
   # it no longer consumes the Part4 notice writer's result.
   try:
-   value=run_stage(name,args,publish)
+   value=stage_runner(name,args,publish)
    if not isinstance(value,dict) or value.get('status') not in ('ok','error','skipped'):raise ValueError()
    stages[name]=value
   except subprocess.TimeoutExpired:stages[name]={'status':'error','category':'stage_timeout','published':False}
@@ -119,5 +132,8 @@ def run_refresh(publish=False,health_reporter=None,stage_callback=None):
 def main():
  parser=argparse.ArgumentParser(description=__doc__)
  group=parser.add_mutually_exclusive_group();group.add_argument('--publish',action='store_true');group.add_argument('--dry-run',action='store_true')
- args=parser.parse_args();result=run_refresh(args.publish,HealthReporter(release=current_release(ROOT)) if args.publish else None);print(json.dumps(result,ensure_ascii=False));return 0 if result['status']=='ok' else 2
+ args=parser.parse_args()
+ try:result=run_refresh(args.publish,HealthReporter(release=current_release()) if args.publish else None)
+ except Exception:result={'status':'error','category':'refresh_failed'}
+ print(json.dumps(result,ensure_ascii=False));return 0 if result['status']=='ok' else 2
 if __name__=='__main__':raise SystemExit(main())

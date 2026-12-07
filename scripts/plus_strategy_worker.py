@@ -6,10 +6,7 @@ login (ChatGPT subscription access), reads the private dashboard through the
 same authenticated Supabase session boundary as the browser, and publishes
 only validated derived results through one owner-scoped RPC.
 
-It never reads, accepts, or emits an OpenAI Platform API key. The refresh token
-is kept in the macOS Keychain by default, or an explicitly configured POSIX
-file store (DASHBOARD_SECRET_DIR); the user's password is used only by ``setup``
-and is never written to disk.
+It never reads, accepts, or emits an OpenAI Platform API key. Its local refresh token is kept in the macOS Keychain; passwords are never written to disk.
 """
 from __future__ import annotations
 

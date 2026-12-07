@@ -1,27 +1,35 @@
 import _test_paths  # Make standalone runtime scripts importable.
 import json
+import os
 import subprocess
-import tempfile
 import unittest
 from datetime import datetime
-from pathlib import Path
 from unittest.mock import patch
 
-import dashboard_refresh_daily as daily
 import dashboard_refresh_sync as sync
-from dashboard_refresh_health import HealthReporter
+from dashboard_refresh_health import HealthReporter, current_release, target_slot
 
 
 class MixedPublishFreshness(unittest.TestCase):
-    def test_daily_and_health_distinguish_publication_from_freshness(self):
-        now = datetime(2026, 12, 7, 17, tzinfo=daily.BJ)
-        previous = '2026-12-04'
-        for skipped, verified, expected_date, health in [(1, True, previous, 'partial'),
-                (1, False, previous, 'partial'), (0, True, '2026-12-07', 'ok')]:
-            with self.subTest(skipped=skipped), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / 'state.json'
-                daily.save_state(path, {'successfulDate': previous})
-                reporter = HealthReporter(now=now, adapter=object())
+    def test_target_slot_is_latest_due_shanghai_weekday(self):
+        for utc, day in [('2026-09-10T07:59:59Z', '2026-09-09'),
+                         ('2026-09-10T08:00:00Z', '2026-09-10'),
+                         ('2026-09-13T01:00:00Z', '2026-09-11'),
+                         ('2026-09-14T01:00:00Z', '2026-09-11')]:
+            with self.subTest(utc=utc):
+                self.assertEqual(target_slot(datetime.fromisoformat(utc.replace('Z', '+00:00'))), day)
+
+    def test_release_prefers_valid_ref_then_sha_then_manual(self):
+        sha = 'a' * 40
+        for ref, commit, expected in [('main', sha, 'main'), ('feature/test', sha, sha),
+                                      ('', '', 'manual')]:
+            with patch.dict(os.environ, {'GITHUB_REF_NAME': ref, 'GITHUB_SHA': commit}, clear=True):
+                self.assertEqual(current_release(), expected)
+
+    def test_health_distinguishes_publication_from_freshness(self):
+        for skipped, verified, health in [(1, True, 'partial'), (1, False, 'partial'), (0, True, 'ok')]:
+            with self.subTest(skipped=skipped, verified=verified):
+                reporter = HealthReporter(adapter=object())
 
                 def child(command, env):
                     payload = {'status': 'ok', 'published': True, 'readbackVerified': True}
@@ -32,11 +40,9 @@ class MixedPublishFreshness(unittest.TestCase):
                     return subprocess.CompletedProcess(command, 0, json.dumps(payload), '')
 
                 with patch.object(sync, '_run_child', side_effect=child), patch.object(reporter, 'emit'):
-                    result = daily.run_once(now=now, state_dir=tmp, publish=True,
-                                            refresh_fn=lambda publish: sync.run_refresh(publish, reporter))
+                    result = sync.run_refresh(True, reporter)
                 self.assertEqual(result['status'], 'ok' if verified else 'error')
                 self.assertIs(result['published'], verified)
-                self.assertEqual(daily.read_state(path)['successfulDate'], expected_date)
                 self.assertEqual(reporter.payload['status'], health)
                 self.assertEqual(result['stages']['forward']['skippedCount'], skipped)
-                self.assertNotIn('PRIVATE_SYMBOL', path.read_text() + json.dumps(reporter.payload))
+                self.assertNotIn('PRIVATE_SYMBOL', json.dumps(result) + json.dumps(reporter.payload))

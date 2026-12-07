@@ -344,12 +344,13 @@ class SyncTests(unittest.TestCase):
   self.assertEqual(len(urls),3)
   self.assertEqual(len(docs),1)
  def test_evidence_root_is_release_independent_and_rejects_unsafe_paths(self):
-  self.assertEqual(getattr(self.mod,'EVIDENCE_ROOT',None),Path.home()/'.hermes/workspace/stock-dashboard-private-runtime')
-  self.assertTrue(callable(getattr(self.mod,'_private_evidence_root',None)))
+  self.assertEqual(self.mod.EVIDENCE_ROOT,Path.home()/'.hermes/workspace/stock-dashboard-private-runtime')
   import tempfile
   with tempfile.TemporaryDirectory() as tmp:
    parent=Path(tmp).resolve();root=parent/'private-runtime'
-   with patch.object(self.mod,'EVIDENCE_ROOT',root):
+   with patch.dict('os.environ',{'GITHUB_ACTIONS':'true','DASHBOARD_RUNTIME_DIR':str(root)},clear=True):
+    self.assertEqual(self.mod._private_evidence_root(),root)
+   with patch.dict('os.environ',{},clear=True), patch.object(self.mod,'EVIDENCE_ROOT',root):
     self.assertEqual(self.mod._private_evidence_root(),root)
     self.assertEqual(root.stat().st_mode & 0o777,0o700)
     root.chmod(0o755)
@@ -357,7 +358,7 @@ class SyncTests(unittest.TestCase):
     root.chmod(0o700)
    link=parent/'link';link.symlink_to(root,target_is_directory=True)
    for path in [link,link/'nested']:
-    with patch.object(self.mod,'EVIDENCE_ROOT',path),self.assertRaisesRegex(ValueError,'forward_basis_evidence_path_invalid'):
+    with patch.dict('os.environ',{},clear=True),patch.object(self.mod,'EVIDENCE_ROOT',path),self.assertRaisesRegex(ValueError,'forward_basis_evidence_path_invalid'):
      self.mod._private_evidence_root()
  def test_confirmed_payment_source_uses_full_paginated_f10_report_not_latest_ten(self):
   from test_confirmed_dividend_basis import row as paid_row, notice as paid_notice

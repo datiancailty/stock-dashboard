@@ -69,9 +69,19 @@ class TechnicalSyncTests(unittest.TestCase):
                 items=[{'date_ms':int(datetime.combine(d,datetime.min.time(),m.source.BJ).timestamp()*1000),
                   'open_price':10,'close_price':10,'high_price':11,'low_price':9} for d in days]
             return {'code':0,'data':{'timestamp':int(now.timestamp()*1000),'item':items}}
+        from pathlib import Path
+        from unittest.mock import patch
+        import os
         with TemporaryDirectory() as folder:
-            records,meta=m.collect([SimpleNamespace(code='600000')],now,request=request,
-                                   key_reader=lambda:'synthetic',cache_dir=__import__('pathlib').Path(folder).resolve(),sleep=lambda _:None)
+            root=Path(folder).resolve()/'runtime'
+            home=Path(folder)/'empty-home'
+            with patch.dict(os.environ, {'HOME':str(home),'GITHUB_ACTIONS':'true',
+                                        'DASHBOARD_RUNTIME_DIR':str(root),'HITHINK_FINANCE_API_KEY':'synthetic'}, clear=True):
+                records,meta=m.collect([SimpleNamespace(code='600000')],now,request=request,sleep=lambda _:None)
+            cache=root/'technical-source-cache'
+            self.assertFalse(home.exists())
+            self.assertEqual(cache.stat().st_mode & 0o777,0o700)
+            self.assertEqual([p.stat().st_mode & 0o777 for p in cache.glob('*.json')],[0o600,0o600])
         self.assertEqual(len(records),1)
         self.assertEqual([p['adjust'] for url,p in calls if 'historical' in url],['forward','none'])
         self.assertFalse(meta['mxInvoked'])

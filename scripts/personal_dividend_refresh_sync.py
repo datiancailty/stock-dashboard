@@ -10,6 +10,7 @@ from pathlib import Path
 from datetime import datetime
 from collections import Counter
 from zoneinfo import ZoneInfo
+from dashboard_private_session import runtime_dir
 import personal_public_forward_sync as collector
 import public_forward_basis as forward_basis
 import confirmed_dividend_basis as confirmed_basis
@@ -215,7 +216,7 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
     codes={s['code'] for s in stocks}
     if any(len(batch)!=len(codes) or {r.get('code') for r in batch}!=codes for batch in (records,actual)):
         raise ValueError('dividend_coverage_incomplete')
-    root=Path(evidence_root or Path.home()/'.hermes/workspace/stock-dashboard-private-runtime')
+    root=Path(evidence_root or runtime_dir() or collector.EVIDENCE_ROOT)
     if any(p.is_symlink() for p in (root,*root.parents)):raise ValueError('dividend_evidence_path_invalid')
     root.mkdir(parents=True,mode=0o700,exist_ok=True)
     info=root.stat()

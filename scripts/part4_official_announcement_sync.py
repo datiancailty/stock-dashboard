@@ -137,11 +137,15 @@ def load_private_session() -> tuple[Any, dict[str, str], str]:
 
 
 def part4_writer_secret(worker: Any, config: dict[str, str]) -> str:
-    """Load the trusted-writer capability from Keychain, never config or output."""
-    try:
-        secret = worker.keychain_read(PART4_WRITER_KEYCHAIN_SERVICE, config["username"])
-    except Exception as error:
-        raise SyncError("part4_writer_not_initialized") from error
+    """Use the injected writer capability; Keychain is a local-only fallback."""
+    secret = os.environ.get("PART4_WRITER_SECRET")
+    if secret is None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            raise SyncError("part4_writer_not_initialized")
+        try:
+            secret = worker.keychain_read(PART4_WRITER_KEYCHAIN_SERVICE, config["username"])
+        except Exception as error:
+            raise SyncError("part4_writer_not_initialized") from error
     if not re.fullmatch(r"[A-Za-z0-9_-]{40,160}", secret):
         raise SyncError("part4_writer_secret_invalid")
     return secret

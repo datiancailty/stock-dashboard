@@ -8,7 +8,6 @@ Existing part4-daily schedule is not changed by creating/running this file.
 """
 from __future__ import annotations
 import argparse,json,os,re,signal,subprocess,sys
-from time import monotonic
 from datetime import datetime,timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,14 +17,11 @@ BJ=ZoneInfo('Asia/Shanghai')
 STAGE_TIMEOUT_SECONDS=900
 
 def _run_child(command,env):
- deadline=monotonic()+STAGE_TIMEOUT_SECONDS
- if env.get('DASHBOARD_DIAGNOSTICS_STAGE')=='forward':
-  env={**env,'DASHBOARD_FORWARD_DEADLINE':str(deadline)}
  # A stage owns its process group: killing only Python can leave curl or other
  # descendants running after the orchestrator has already recorded a timeout.
  with subprocess.Popen(command,cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                        text=True,start_new_session=True) as child:
-  try:stdout,stderr=child.communicate(timeout=max(0,deadline-monotonic()))
+  try:stdout,stderr=child.communicate(timeout=STAGE_TIMEOUT_SECONDS)
   except BaseException:
    try:os.killpg(child.pid,signal.SIGKILL)
    except ProcessLookupError:pass

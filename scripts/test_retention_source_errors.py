@@ -101,6 +101,18 @@ class SourceClassificationTests(unittest.TestCase):
 
 
 class TransportBoundaryTests(unittest.TestCase):
+    def test_private_rpc_uses_worker_even_with_deadline(self):
+        import os
+        from unittest.mock import patch
+        worker = Mock()
+        config, body = {}, {'key': 'value'}
+        with patch.dict(os.environ, {'DASHBOARD_FORWARD_DEADLINE': '1'}), \
+             patch.object(transport.subprocess, 'run') as run:
+            result = transport.private_rpc(worker, config, 'token', 'method', body)
+        worker.private_rpc.assert_called_once_with(config, 'token', 'method', body)
+        self.assertIs(result, worker.private_rpc.return_value)
+        run.assert_not_called()
+
     def test_real_transport_local_response_read_denied_is_not_retained_or_retried(self):
         from pathlib import Path
         from unittest.mock import patch
@@ -139,7 +151,7 @@ class TransportBoundaryTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 1); sleep.assert_not_called()
                 a.private_rpc.assert_not_called(); a.part4_writer_secret.assert_not_called()
 
-    def test_curl_92_retries_five_times_with_exponential_backoff_then_retains(self):
+    def test_curl_92_attempts_three_times_with_fixed_delay_then_retains(self):
         from unittest.mock import patch, call
         a = retention.RetentionTests().adapter()
         with patch.object(transport.subprocess, 'run',
@@ -149,8 +161,12 @@ class TransportBoundaryTests(unittest.TestCase):
                          collect_forward=lambda *args: transport.safe_curl_json('https://synthetic.invalid/response'))
         self.assertTrue(out['retainedPrevious']); self.assertEqual(out['retainedAsOf'], OLD)
         self.assertFalse(out['published'])
-        self.assertEqual(run.call_count, 5)
-        sleep.assert_has_calls([call(2), call(4), call(8), call(16)])
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(2), call(2)])
+        for invocation in run.call_args_list:
+            args = invocation.args[0]
+            self.assertEqual(args[args.index('--max-time') + 1], '20')
+            self.assertEqual(invocation.kwargs['timeout'], 25)
         a.part4_writer_secret.assert_not_called()
 
     def test_real_transport_json_network_and_timeout_still_retain(self):
@@ -160,14 +176,14 @@ class TransportBoundaryTests(unittest.TestCase):
         for code, text in cases:
             with self.subTest(code=code, text=text):
                 a = retention.RetentionTests().adapter()
-                run = Mock(side_effect=subprocess.TimeoutExpired('synthetic', 55)) if code == 'timeout' else Mock(
+                run = Mock(side_effect=subprocess.TimeoutExpired('synthetic', 25)) if code == 'timeout' else Mock(
                     return_value=subprocess.CompletedProcess([], code, '', ''))
                 with patch.object(transport.subprocess, 'run', run), patch.object(Path, 'read_text', return_value=text), \
                      patch.object(transport.time, 'sleep'):
                     out = m.sync(adapter=a, now=NOW, publish=True, retain_previous=True,
                                  collect_forward=lambda *args: transport.safe_curl_json('https://synthetic.invalid/response'))
                 self.assertTrue(out['retainedPrevious']); self.assertEqual(out['retainedAsOf'], OLD)
-                self.assertFalse(out['published']); self.assertEqual(run.call_count, 5)
+                self.assertFalse(out['published']); self.assertEqual(run.call_count, 3)
                 a.part4_writer_secret.assert_not_called()
                 args = run.call_args.args[0]
                 self.assertIn('--fail', args); self.assertIn('--http1.1', args); self.assertNotIn('-k', args); self.assertNotIn('--insecure', args)

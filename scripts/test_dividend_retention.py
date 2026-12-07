@@ -230,19 +230,6 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(saved['forwardBasis']['amount'],amount)
             self.assertEqual(names,['personal_sync_forward_basis','personal_sync_confirmed_dividends','personal_get_part4_v4'])
 
-    def test_publish_deadline_retains_without_acquiring_writer(self):
-        import tempfile
-        from pathlib import Path
-        from test_personal_dividend_refresh_sync import DividendWriterTests
-        _,a,n,forward,cash,fc,ac=DividendWriterTests().fixture()
-        a=self.adapter(); n=NOW
-        with tempfile.TemporaryDirectory() as folder,patch.object(m.forward_basis,'build_records',return_value=forward),patch.object(m.confirmed_basis,'build_confirmed_records',return_value=cash),patch.dict(m.collector.os.environ,{'DASHBOARD_FORWARD_DEADLINE':'900'}),patch.object(m.collector,'monotonic',return_value=690):
-            out=m.sync(adapter=a,now=n,publish=True,retain_previous=True,collect_forward=fc,collect_actual=ac,evidence_root=Path(folder).resolve())
-        self.assertTrue(out['retainedPrevious'])
-        self.assertFalse(out['published'])
-        a.part4_writer_secret.assert_not_called()
-        self.assertEqual(a.private_rpc.call_args.args[3],'personal_get_part4_v4')
-
     def test_real_parser_recovery_uses_zero_interim_not_retained_previous(self):
         import tempfile
         from pathlib import Path

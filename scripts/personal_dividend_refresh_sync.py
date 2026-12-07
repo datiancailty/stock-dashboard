@@ -224,11 +224,6 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
     fd=os.open(folder/'normalized-inputs.json',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,'w') as f:json.dump({'rows':actual_rows,'documents':actual_docs,'metadata':actual_meta,'records':actual},f,ensure_ascii=False,allow_nan=False)
     if publish:
-        try:
-            collector.check_stage_budget(collector.PUBLISH_RESERVE)
-        except TimeoutError as error:
-            if not retain_previous:raise
-            return retained_basis(adapter,(worker,config,token),stocks,moment,source_failure(error))
         secret=adapter.part4_writer_secret(worker,config)
         try:
             for name,stamp,batch in [('personal_sync_forward_basis',as_of,records),('personal_sync_confirmed_dividends',actual_asof,actual)]:

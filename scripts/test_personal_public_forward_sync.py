@@ -49,7 +49,7 @@ class SyncTests(unittest.TestCase):
   self.assertTrue(Path(__file__).with_name('personal_public_forward_sync.py').exists(),'public sync not implemented')
   import personal_public_forward_sync as mod
   self.mod=mod
- def test_transport_failure_resumes_after_other_documents_without_refetch(self):
+ def test_transport_failure_retries_same_page_before_next_document(self):
   from part4_official_announcement_sync import SyncError
   first=report('公司计划不派发现金红利。')
   second={**first,'id':'AN202608260000000002'}
@@ -61,7 +61,7 @@ class SyncTests(unittest.TestCase):
     return content_page(first,page_size=2,page_index=page,notice_content=f'第{page}页')
    return content_page(second)
   (_,docs,meta),_=offline_collect(self.mod,indexes=[index_page([index_note(first),index_note(second)])],contents=fetch)
-  self.assertEqual(calls,[(first['id'],1),(first['id'],2),(second['id'],1),(first['id'],2)])
+  self.assertEqual(calls,[(first['id'],1),(first['id'],2),(first['id'],2),(second['id'],1)])
   self.assertEqual([d['id'] for d in docs],[first['id'],second['id']])
   self.assertTrue(meta['coverageComplete'])
  def test_empty_retries_only_bound_page_once(self):
@@ -84,91 +84,32 @@ class SyncTests(unittest.TestCase):
    with self.subTest(body=body),patch.object(adapter.subprocess,'run',return_value=SimpleNamespace(returncode=0)),patch.object(Path,'read_text',return_value=body),patch.object(adapter.time,'sleep'):
     with self.assertRaisesRegex(adapter.SyncError,'official_notice_response_shape_invalid'):
      adapter.safe_curl_json('https://example.invalid/')
- def test_content_pacing_and_budget_after_sleep(self):
-  doc=report('公司计划不派发现金红利。')
-  for first_elapsed, expected in [(0, [0,0.75]), (539.5,[0])]:
-   with self.subTest(first_elapsed=first_elapsed):
-    clock=[0.0];calls=[]
-    def advance(seconds):clock[0]+=seconds
-    def fetch(aid,page):
-     calls.append(clock[0])
-     if page==1:advance(first_elapsed)
-     return content_page(doc,page_size=2,page_index=page,notice_content=f'第{page}页')
-    with patch.object(self.mod,'monotonic',lambda:clock[0]),patch.object(self.mod,'sleep',side_effect=advance):
-     if first_elapsed:
-      with self.assertRaisesRegex(TimeoutError,'budget_exhausted'):offline_collect(self.mod,contents=fetch)
-     else:
-      _,adapter=offline_collect(self.mod,contents=fetch)
-      self.assertEqual([urlparse(c.args[0]).hostname for c in adapter.safe_curl_json.call_args_list],
-                       ['datacenter-web.eastmoney.com','np-cnotice-stock.eastmoney.com','np-cnotice-stock.eastmoney.com'])
-     self.assertEqual(calls,expected)
- def test_curl_admits_first_attempt_but_not_retry_without_budget(self):
-  import subprocess
-  import part4_official_announcement_sync as adapter
-  clock=[580.0]
-  def fail(*args,**kwargs):
-   clock[0]+=55
-   raise subprocess.TimeoutExpired(args[0],55)
-  with patch.dict(self.mod.os.environ,{'DASHBOARD_FORWARD_DEADLINE':'900'}),patch.object(self.mod,'monotonic',lambda:clock[0]),patch.object(adapter.subprocess,'run',side_effect=fail) as run,patch.object(adapter.time,'sleep') as sleep:
-   with self.assertRaises(TimeoutError):adapter.safe_curl_json('https://example.invalid/')
-   run.assert_called_once()
-   sleep.assert_not_called()
- def test_stage_budget_stops_next_round_after_worst_case(self):
-  clock=[384.0]
-  with patch.dict(self.mod.os.environ,{'DASHBOARD_FORWARD_DEADLINE':'900'}),patch.object(self.mod,'monotonic',lambda:clock[0]):
-   self.mod.check_stage_budget(self.mod.ROUND_RESERVE)
-   clock[0]+=305
-   with self.assertRaises(TimeoutError):self.mod.check_stage_budget(self.mod.ROUND_RESERVE)
-   self.mod.check_stage_budget(self.mod.PUBLISH_RESERVE)
-   clock[0]+=1
-   with self.assertRaises(TimeoutError):self.mod.check_stage_budget(self.mod.PUBLISH_RESERVE)
- def test_second_failed_document_skips_stock_without_a_retry_queue(self):
-  from part4_official_announcement_sync import SyncError
-  doc=report('公司计划不派发现金红利。')
-  docs=[{**doc,'id':f'AN20260826000000000{i}'} for i in range(1,5)]
-  calls=[]
+ def test_content_requests_wait_after_previous_completion(self):
+  clock=[0.0];calls=[]
+  def advance(seconds):clock[0]+=seconds
   def fetch(aid,page):
-   calls.append(aid)
-   raise SyncError('official_notice_transport_failed')
-  (rows,reports,meta),_=offline_collect(self.mod,indexes=[index_page([index_note(d) for d in docs])],contents=fetch)
-  self.assertEqual((rows,reports,meta['skippedCodes']),([],[],['600000']))
-  self.assertTrue(meta['coverageComplete'])
-  self.assertEqual(calls,[d['id'] for d in docs[:2]])
- def test_deferred_stock_recovers_after_another_stock_transport_failure(self):
+   calls.append(clock[0]);advance(1)
+   return content_page(page_size=2,page_index=page,notice_content=f'第{page}页')
+  with patch.object(self.mod,'monotonic',lambda:clock[0]),patch.object(self.mod,'sleep',side_effect=advance):
+   offline_collect(self.mod,contents=fetch)
+  self.assertEqual(calls,[0,1.75])
+ def test_retryable_failures_share_one_retry_per_page(self):
   from part4_official_announcement_sync import SyncError
   own=index_note();other={**own,'art_code':'AN202608260000000030','codes':[{'stock_code':'000002'}]}
-  calls=[]
-  def fetch(aid,page):
-   calls.append(aid)
-   if calls.count(aid)==1:raise SyncError('official_notice_transport_failed')
-   return content_page(art_code=aid)
-  (rows,docs,meta),_=offline_collect(self.mod,indexes=[index_page([own]),index_page([other])],contents=fetch,
-      table=[row(),{**row(),'SECURITY_CODE':'000002','SECUCODE':'000002.SZ'}],stocks=[*STOCKS,{'code':'000002','name':'合成乙'}])
-  self.assertEqual(calls,[own['art_code'],other['art_code'],own['art_code']])
-  self.assertEqual(([r['SECURITY_CODE'] for r in rows],[d['code'] for d in docs],meta['skippedCodes']),
-                   (['600000'],['600000'],['000002']))
- def test_late_failure_never_starts_a_second_round(self):
-  from part4_official_announcement_sync import SyncError
-  clock=[100.0];calls=[]
-  def fetch(aid,page):
-   clock[0]+=550
-   calls.append(aid)
-   raise SyncError('official_notice_transport_failed')
-  with patch.object(self.mod,'monotonic',lambda:clock[0],create=True),self.assertRaisesRegex(TimeoutError,'budget_exhausted'):
-   offline_collect(self.mod,contents=fetch)
-  self.assertEqual(len(calls),1)
- def test_failed_second_pass_never_claims_coverage(self):
-  from part4_official_announcement_sync import SyncError
-  calls=[]
-  def fetch(aid,page):
-   calls.append((aid,page))
-   raise SyncError('official_notice_transport_failed')
-  (rows,docs,meta),_=offline_collect(self.mod,contents=fetch)
-  self.assertEqual((rows,docs),([],[]))
-  self.assertEqual(set(meta['skippedCodes']),{'600000'})
-  self.assertEqual(len(calls),2)
-  self.assertEqual(calls[0],calls[1])
- def test_local_io_and_semantic_failures_are_not_deferred(self):
+  for failures in [('transport','empty'),('empty','transport'),('transport','transport')]:
+   with self.subTest(failures=failures):
+    calls=[]
+    def fetch(aid,page):
+     calls.append((aid,page))
+     if aid==other['art_code']:return content_page(art_code=aid,security=[{'stock':'000002'}])
+     if failures[calls.count((aid,page))-1]=='transport':raise SyncError('official_notice_transport_failed')
+     return content_page(notice_content=' ')
+    (rows,docs,meta),_=offline_collect(self.mod,indexes=[index_page([own]),index_page([other])],contents=fetch,
+        table=[row(),{**row(),'SECURITY_CODE':'000002','SECUCODE':'000002.SZ'}],stocks=[*STOCKS,{'code':'000002','name':'合成乙'}])
+    self.assertEqual(calls,[(own['art_code'],1),(own['art_code'],1),(other['art_code'],1)])
+    self.assertEqual(([r['SECURITY_CODE'] for r in rows],[d['code'] for d in docs],meta['skippedCodes']),
+                     (['000002'],['000002'],['600000']))
+ def test_local_io_and_semantic_failures_are_not_retried(self):
   from part4_official_announcement_sync import SyncError
   for category in ('official_notice_local_io_failed','forward_basis_public_notice_invalid'):
    calls=[]

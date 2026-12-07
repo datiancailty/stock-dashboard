@@ -29,25 +29,8 @@ def _private_evidence_root():
   raise ValueError('forward_basis_evidence_path_invalid')
  return root
 
-def check_stage_budget(required):
- deadline=os.environ.get('DASHBOARD_FORWARD_DEADLINE')
- if deadline is not None and monotonic()+required>=float(deadline):
-  raise TimeoutError('forward_collection_budget_exhausted')
-
-# Admit one 55s attempt at a time; retain the publication reserve.
-PUBLISH_RESERVE=210
-ROUND_RESERVE=55+PUBLISH_RESERVE
-
 def collect(stocks,now):
  started_at=datetime.now(BJ).isoformat()
- # The daily stage has 900s. Leave room for a full curl round (up to
- # 305s) and the existing last-good readback instead of adding a timeout.
- retry_start_deadline=monotonic()+540
- deferred_error=None
- def check_request_budget():
-  check_stage_budget(ROUND_RESERVE)
-  if os.environ.get('DASHBOARD_FORWARD_DEADLINE') is None and monotonic()>=retry_start_deadline:
-   raise TimeoutError('forward_collection_budget_exhausted')
  import part4_official_announcement_sync as adapter
  from tempfile import mkdtemp
  root=_private_evidence_root()
@@ -62,7 +45,6 @@ def collect(stocks,now):
  rows=[];pages=None;total=None;seen=set()
  for page in range(1,11):
   params={'reportName':'RPT_SHAREBONUS_DET','columns':'ALL','pageNumber':page,'pageSize':100,'sortColumns':'REPORT_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'WEB','client':'WEB','filter':flt}
-  check_request_budget()
   payload=adapter.safe_curl_json('https://datacenter-web.eastmoney.com/api/data/v1/get?'+urlencode(params))
   save(f'dividends-{page:02}.json',{'request':params,'response':payload})
   result=payload.get('result') or {}
@@ -87,7 +69,6 @@ def collect(stocks,now):
   summary_years=[];interim_years=[];annual_years=[]
   index_total=index_size=None;previous_date=None
   for page in range(1,21):
-   check_request_budget()
    data=adapter.fetch_notice_page(stock['code'],page);index_count+=1
    save(f'index-{stock["code"]}-{page:02}.json',data)
    notices=data.get('list')
@@ -162,32 +143,22 @@ def collect(stocks,now):
   nonlocal next_content_at
   delay=next_content_at-monotonic()
   if delay>0:sleep(delay)
-  check_request_budget()
   emit('forward_content_start',code=item['code'],article=item['id'],page=page,phase=phase)
   try:return adapter.safe_curl_json(url)
   finally:next_content_at=monotonic()+0.75
  def fetch_document(item):
-  nonlocal deferred_error
   pieces=[];receipts=[];expected_pages=None;title=None
   for page in range(1,31):
    params={'art_code':item['id'],'client_source':'web','page_index':page}
    url='https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode(params)
-   for empty_retry in (False,True):
-    try:payload=fetch_content(url,item,page,'empty_retry' if empty_retry else 'initial')
+   phase='initial'
+   for attempt in range(2):
+    try:payload=fetch_content(url,item,page,phase)
     except SyncError as error:
      if error.category!='official_notice_transport_failed':raise
-     check_request_budget()
-     if not empty_retry and deferred_error is None and monotonic()<retry_start_deadline:
-      deferred_error=error
-      yield None  # Resume this exact page only after the first pass.
-      try:payload=fetch_content(url,item,page,'deferred')
-      except SyncError as retry_error:
-       if retry_error.category!='official_notice_transport_failed':raise
-       check_request_budget()
-       skipped.add(item['code']);yield None,None;return
-     else:
-      skipped.add(item['code']);yield None,None;return
-    suffix='-retry' if empty_retry else ''
+     phase='transport_retry'
+     continue
+    suffix='-retry' if attempt else ''
     save(f'notice-{item["id"]}-{page:02}{suffix}.json',payload)
     data=payload.get('data') or {}
     if (payload.get('success')!=1 or data.get('art_code')!=item['id']
@@ -201,9 +172,9 @@ def collect(stocks,now):
         or ('page_index' in data and (type(data['page_index']) is not int or data['page_index']!=page))):
      raise ValueError('forward_basis_public_notice_pages_invalid')
     if data['notice_content'].strip():break
+    phase='empty_retry'
    else:
-    check_request_budget()
-    skipped.add(item['code']);yield None,None;return
+    skipped.add(item['code']);return None,None
    if data['notice_content'] in pieces:raise ValueError('forward_basis_public_notice_page_repeated')
    pieces.append(data['notice_content'])
    receipts.append({'requestedPage':page,'responsePage':data.get('page_index'),'artCode':data['art_code'],
@@ -226,23 +197,18 @@ def collect(stocks,now):
       and len(body_codes)==1 and item['code'] not in body_codes
       and body_codes==set(basis.body_stock_codes(text[:1000]))
       and set(re.findall(r'(?<!\d)(\d{4})年?(?:半年度|中期)报告摘要',text))=={str(item['fiscalYear'])}):
-   yield None,({'code':item['code'],'id':item['id'],'issuerCode':next(iter(body_codes)),
-                          'reason':'index_legal_title_and_body_identify_other_issuer',
-                          'contentSha256':hashlib.sha256('\n'.join(pieces).encode()).hexdigest(),
-                          'collection':doc['collection']})
-  else:yield doc,None
- pending=[];results=[(None,None)]*len(selected)
- for i,item in enumerate(selected):
-  if item['code'] in skipped:continue
-  document=fetch_document(item)
-  results[i]=next(document)
-  if results[i] is None:pending.append((i,document))
- for i,document in pending:
-  results[i]=(None,None) if selected[i]['code'] in skipped else next(document)
+   return None,{'code':item['code'],'id':item['id'],'issuerCode':next(iter(body_codes)),
+                'reason':'index_legal_title_and_body_identify_other_issuer',
+                'contentSha256':hashlib.sha256('\n'.join(pieces).encode()).hexdigest(),
+                'collection':doc['collection']}
+  return doc,None
  reports=[]
- for doc,excluded in results:
+ for item in selected:
+  if item['code'] in skipped:continue
+  doc,excluded=fetch_document(item)
   if excluded is not None:excluded_other.append(excluded)
-  elif doc is not None and doc['code'] not in skipped:reports.append(doc)
+  elif doc is not None:reports.append(doc)
+ reports=[doc for doc in reports if doc['code'] not in skipped]
  rows=[row for row in rows if basis.table_row_code(row) not in skipped]
  # Excluded subsidiary reports cannot establish the parent's latest-period
  # coverage or make absence of its own summary look like a completed scan.
@@ -286,7 +252,6 @@ def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600
  for page in range(1,21):
   params={'reportName':'RPT_SHAREBONUS_DET','columns':'ALL','pageNumber':page,'pageSize':100,
           'sortColumns':'REPORT_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'WEB','client':'WEB','filter':flt}
-  check_stage_budget(ROUND_RESERVE)
   payload=public_adapter.safe_curl_json('https://datacenter-web.eastmoney.com/api/data/v1/get?'+urlencode(params))
   result=payload.get('result') or {}
   if payload.get('success') is not True or not isinstance(result.get('data'),list):raise ValueError('confirmed_public_provider_failed')
@@ -311,7 +276,6 @@ def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600
  for page in range(1,21):
   params={'reportName':'RPT_F10_DIVIDEND_MAIN','columns':'ALL','pageNumber':page,'pageSize':100,
           'sortColumns':'NOTICE_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'HSF10','client':'PC','filter':flt}
-  check_stage_budget(ROUND_RESERVE)
   payload=public_adapter.safe_curl_json('https://datacenter.eastmoney.com/securities/api/data/v1/get?'+urlencode(params))
   data=payload.get('result') or {}
   if payload.get('success') is not True or not isinstance(data.get('data'),list):raise ValueError('confirmed_public_payment_source_invalid')
@@ -335,7 +299,6 @@ def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600
  for code in sorted(codes & set(official_codes)):
   observed=set();hits=size=None;previous=None
   for page in range(1,21):
-   check_stage_budget(ROUND_RESERVE)
    data=public_adapter.fetch_notice_page(code,page);index_count+=1
    notes=data.get('list')
    if page==1:hits,size=data.get('total_hits'),data.get('page_size')
@@ -364,7 +327,6 @@ def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600
  for item in selected:
   pieces=[];receipts=[];count=None
   for page in range(1,31):
-   check_stage_budget(ROUND_RESERVE)
    payload=public_adapter.safe_curl_json('https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode({'art_code':item['id'],'client_source':'web','page_index':page}))
    data=payload.get('data') or {}
    if page==1:count=data.get('page_size')

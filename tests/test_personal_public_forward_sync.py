@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch, mock_open
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 import copy, sys
+from threading import Barrier, Event
 from test_public_forward_basis import row, report, ASOF, STOCKS
 
 def index_note(doc=None):
@@ -34,6 +35,9 @@ def offline_collect(mod, indexes=None, contents=None, table=None, now=ASOF, stoc
   params=parse_qs(urlparse(url).query);page=int(params['page_index'][0])
   if callable(contents):return contents(params['art_code'][0],page)
   return contents[params['art_code'][0]][page-1] if isinstance(contents,dict) else contents[page-1]
+ if isinstance(indexes,list) and len(stocks)>1:
+  by_code=dict(zip((s['code'] for s in stocks),indexes,strict=True))
+  indexes=lambda code,page:by_code[code]
  adapter=SimpleNamespace(safe_curl_json=Mock(side_effect=response),fetch_notice_page=Mock(side_effect=indexes))
  root=Mock();root.is_symlink.return_value=False
  with patch.dict(sys.modules,{'part4_official_announcement_sync':adapter}), \
@@ -50,7 +54,7 @@ class SyncTests(unittest.TestCase):
   self.assertTrue((SCRIPTS / 'personal_public_forward_sync.py').exists(),'public sync not implemented')
   import personal_public_forward_sync as mod
   self.mod=mod
- def test_transport_failure_retries_same_page_before_next_document(self):
+ def test_transport_failure_retries_same_page_in_document_order(self):
   from part4_official_announcement_sync import SyncError
   first=report('公司计划不派发现金红利。')
   second={**first,'id':'AN202608260000000002'}
@@ -62,7 +66,8 @@ class SyncTests(unittest.TestCase):
     return content_page(first,page_size=2,page_index=page,notice_content=f'第{page}页')
    return content_page(second)
   (_,docs,meta),_=offline_collect(self.mod,indexes=[index_page([index_note(first),index_note(second)])],contents=fetch)
-  self.assertEqual(calls,[(first['id'],1),(first['id'],2),(first['id'],2),(second['id'],1)])
+  self.assertEqual([p for aid,p in calls if aid==first['id']],[1,2,2])
+  self.assertEqual([p for aid,p in calls if aid==second['id']],[1])
   self.assertEqual([d['id'] for d in docs],[first['id'],second['id']])
   self.assertTrue(meta['coverageComplete'])
  def test_empty_retries_only_bound_page_once(self):
@@ -85,15 +90,23 @@ class SyncTests(unittest.TestCase):
    with self.subTest(body=body),patch.object(adapter.subprocess,'run',return_value=SimpleNamespace(returncode=0)),patch.object(Path,'read_text',return_value=body),patch.object(adapter.time,'sleep'):
     with self.assertRaisesRegex(adapter.SyncError,'official_notice_response_shape_invalid'):
      adapter.safe_curl_json('https://example.invalid/')
- def test_content_requests_wait_after_previous_completion(self):
-  clock=[0.0];calls=[]
-  def advance(seconds):clock[0]+=seconds
+ def test_four_index_scans_and_documents_overlap_but_merge_in_input_order(self):
+  codes=['600003','600001','600004','600002']
+  stocks=[{'code':c,'name':'合成甲'} for c in codes]
+  table=[{**row(),'SECURITY_CODE':c,'SECUCODE':c+'.SH'} for c in codes]
+  indexes=Barrier(4,timeout=5);documents=Barrier(4,timeout=5);last=Event()
+  def index(code,page):
+   indexes.wait()
+   return index_page([{**index_note(),'art_code':'AN202608'+code,'codes':[{'stock_code':code}]}])
   def fetch(aid,page):
-   calls.append(clock[0]);advance(1)
-   return content_page(page_size=2,page_index=page,notice_content=f'第{page}页')
-  with patch.object(self.mod,'monotonic',lambda:clock[0]),patch.object(self.mod,'sleep',side_effect=advance):
-   offline_collect(self.mod,contents=fetch)
-  self.assertEqual(calls,[0,1.75])
+   code=aid[-6:];documents.wait()
+   if code==codes[-1]:last.set()
+   else:self.assertTrue(last.wait(5))
+   return content_page(art_code=aid,security=[{'stock':code}])
+  (rows,docs,meta),_=offline_collect(self.mod,indexes=index,contents=fetch,stocks=stocks,table=table)
+  self.assertEqual([d['code'] for d in docs],codes)
+  self.assertEqual(list(meta['indexCoverage']),codes)
+  self.assertEqual((meta['indexPages'],meta['reportDocuments']),(4,4))
  def test_retryable_failures_share_one_retry_per_page(self):
   from part4_official_announcement_sync import SyncError
   own=index_note();other={**own,'art_code':'AN202608260000000030','codes':[{'stock_code':'000002'}]}
@@ -107,7 +120,7 @@ class SyncTests(unittest.TestCase):
      return content_page(notice_content=' ')
     (rows,docs,meta),_=offline_collect(self.mod,indexes=[index_page([own]),index_page([other])],contents=fetch,
         table=[row(),{**row(),'SECURITY_CODE':'000002','SECUCODE':'000002.SZ'}],stocks=[*STOCKS,{'code':'000002','name':'合成乙'}])
-    self.assertEqual(calls,[(own['art_code'],1),(own['art_code'],1),(other['art_code'],1)])
+    self.assertCountEqual(calls,[(own['art_code'],1),(own['art_code'],1),(other['art_code'],1)])
     self.assertEqual(([r['SECURITY_CODE'] for r in rows],[d['code'] for d in docs],meta['skippedCodes']),
                      (['000002'],['000002'],['600000']))
  def test_local_io_and_semantic_failures_are_not_retried(self):

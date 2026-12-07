@@ -9,13 +9,14 @@ import argparse,json,os,re,hashlib,stat
 from collections import Counter
 from datetime import datetime,date
 from pathlib import Path
-from time import monotonic, sleep
+from concurrent.futures import ThreadPoolExecutor
 from dashboard_diagnostics import emit
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 from dashboard_private_session import runtime_dir
 import public_forward_basis as basis
 from part4_official_announcement_sync import SyncError
+FORWARD_WORKERS=4
 BJ=ZoneInfo('Asia/Shanghai')
 ROOT=Path(__file__).resolve().parents[1]
 EVIDENCE_ROOT=Path.home()/'.hermes/workspace/stock-dashboard-private-runtime'
@@ -65,12 +66,13 @@ def collect(stocks,now):
  # a search window, never a synthetic fiscal slot. Unproven coverage aborts.
  cutoff=date(now.year-2,1,1);selected=[];index_count=0;excluded_future=0;index_coverage={}
  excluded_other=[]
- for stock in stocks:
+ def scan_index(stock):
+  future_rows=0;other_rows=[]
   observed=set();window_complete=False;stock_selected=[]
   summary_years=[];interim_years=[];annual_years=[]
   index_total=index_size=None;previous_date=None
   for page in range(1,21):
-   data=adapter.fetch_notice_page(stock['code'],page);index_count+=1
+   data=adapter.fetch_notice_page(stock['code'],page)
    save(f'index-{stock["code"]}-{page:02}.json',data)
    notices=data.get('list')
    if not isinstance(notices,list):raise ValueError('forward_basis_public_index_invalid')
@@ -87,7 +89,7 @@ def collect(stocks,now):
     if previous_date is not None and stamp>previous_date:raise ValueError('forward_basis_public_index_order_invalid')
     previous_date=stamp
     if stamp>now.date().isoformat():
-     excluded_future+=1;continue
+     future_rows+=1;continue
     aid=note.get('art_code','');title=note.get('title','')
     if aid in observed:raise ValueError('forward_basis_public_index_repeated')
     observed.add(aid)
@@ -114,7 +116,7 @@ def collect(stocks,now):
       subject=rf'(?:^|关于披露){re.escape(name)}(?:股份有限公司|有限责任公司|有限公司)?\d{{4}}年?(?:半年度|中期|年度)报告(?:摘要)?(?:的公告)?$'
       if issuer==name or re.search(subject,title_parts[-1]):other.add(other_code)
      if len(other)==1:
-      excluded_other.append({'code':stock['code'],'id':aid,'issuerCode':next(iter(other)),
+      other_rows.append({'code':stock['code'],'id':aid,'issuerCode':next(iter(other)),
                              'reason':'index_title_identifies_other_issuer'})
       continue
      if not isinstance(securities,list) or stock['code'] not in {s.get('stock_code') for s in securities if isinstance(s,dict)}:
@@ -133,20 +135,17 @@ def collect(stocks,now):
   annual_table=[int(r['REPORT_DATE'][:4]) for r in rows if r['SECURITY_CODE']==stock['code'] and r['REPORT_DATE'][5:10]=='12-31']
   if not annual_table or (annual_years and max(annual_years)>max(annual_table)):
    raise ValueError('forward_basis_public_annual_coverage_incomplete')
-  selected.extend(item for item in stock_selected if item['fiscalYear']==max(summary_years))
-  index_coverage[stock['code']]={'from':cutoff.isoformat(),'through':now.date().isoformat(),
+  latest=[item for item in stock_selected if item['fiscalYear']==max(summary_years)]
+  coverage={'from':cutoff.isoformat(),'through':now.date().isoformat(),
                                 'windowComplete':True,'totalHits':index_total,'scannedPages':page,
                                 'latestInterimSummaryYear':max(summary_years),
                                 'latestAnnualReportYear':max(annual_years) if annual_years else None}
+  return stock['code'],latest,coverage,future_rows,other_rows
+ with ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
+  for code,latest,coverage,future_rows,other_rows in pool.map(scan_index,stocks):
+   selected.extend(latest);index_coverage[code]=coverage
+   index_count+=coverage['scannedPages'];excluded_future+=future_rows;excluded_other.extend(other_rows)
  skipped=set()
- next_content_at=0
- def fetch_content(url,item,page,phase):
-  nonlocal next_content_at
-  delay=next_content_at-monotonic()
-  if delay>0:sleep(delay)
-  emit('forward_content_start',code=item['code'],article=item['id'],page=page,phase=phase)
-  try:return adapter.safe_curl_json(url)
-  finally:next_content_at=monotonic()+0.75
  def fetch_document(item):
   pieces=[];receipts=[];expected_pages=None;title=None
   for page in range(1,31):
@@ -154,13 +153,14 @@ def collect(stocks,now):
    url='https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode(params)
    phase='initial'
    for attempt in range(2):
-    try:payload=fetch_content(url,item,page,phase)
+    emit('forward_content_start',code=item['code'],article=item['id'],page=page,phase=phase)
+    try:payload=adapter.safe_curl_json(url)
     except SyncError as error:
      if error.category!='official_notice_transport_failed':raise
      phase='transport_retry'
      continue
     suffix='-retry' if attempt else ''
-    save(f'notice-{item["id"]}-{page:02}{suffix}.json',payload)
+    save(f'notice-{item["code"]}-{item["id"]}-{page:02}{suffix}.json',payload)
     data=payload.get('data') or {}
     if (payload.get('success')!=1 or data.get('art_code')!=item['id']
         or item['code'] not in {s.get('stock') for s in data.get('security',[]) if isinstance(s,dict)}
@@ -175,7 +175,7 @@ def collect(stocks,now):
     if data['notice_content'].strip():break
     phase='empty_retry'
    else:
-    skipped.add(item['code']);return None,None
+    return None,None
    if data['notice_content'] in pieces:raise ValueError('forward_basis_public_notice_page_repeated')
    pieces.append(data['notice_content'])
    receipts.append({'requestedPage':page,'responsePage':data.get('page_index'),'artCode':data['art_code'],
@@ -204,11 +204,16 @@ def collect(stocks,now):
                 'collection':doc['collection']}
   return doc,None
  reports=[]
- for item in selected:
-  if item['code'] in skipped:continue
-  doc,excluded=fetch_document(item)
-  if excluded is not None:excluded_other.append(excluded)
-  elif doc is not None:reports.append(doc)
+ with ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
+  pending=[pool.submit(fetch_document,item) for item in selected]
+  # Apply outcomes in selection order, including the whole-code skip boundary.
+  for item,future in zip(selected,pending):
+   if item['code'] in skipped:
+    future.cancel();continue
+   doc,excluded=future.result()
+   if excluded is not None:excluded_other.append(excluded)
+   elif doc is not None:reports.append(doc)
+   else:skipped.add(item['code'])
  reports=[doc for doc in reports if doc['code'] not in skipped]
  rows=[row for row in rows if basis.table_row_code(row) not in skipped]
  # Excluded subsidiary reports cannot establish the parent's latest-period

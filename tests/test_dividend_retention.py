@@ -44,9 +44,8 @@ class RetentionTests(unittest.TestCase):
         from test_personal_public_forward_sync import offline_collect, content_page
         stamp=NOW.isoformat()
         def empty_report(stocks,moment):
-            with patch.object(m.collector,'sleep'):
-                batch,_=offline_collect(m.collector,contents=[content_page(notice_content=' ')],
-                                        stocks=stocks,now=moment.isoformat())
+            batch,_=offline_collect(m.collector,contents=[content_page(notice_content=' ')],
+                                    stocks=stocks,now=moment.isoformat())
             return batch
         for old in ({'status': 'ready', 'asOf': stamp}, None):
             state={'code':'600000','forwardBasis':old}; a=self.adapter()

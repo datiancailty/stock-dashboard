@@ -36,6 +36,23 @@ class RefreshTests(unittest.TestCase):
    self.assertEqual(authenticate.call_count,0 if supplied else 1);self.assertEqual(events.count('child'),6)
    prefix=[] if supplied else ['login']
    self.assertEqual(events[:len(prefix)+2],prefix+[('flush','::add-mask::synthetic_token\n'),'health'])
+ def test_stage_diagnostics_are_timed_sanitized_and_stderr_only(self):
+  import io,subprocess
+  m=self.module();err=io.StringIO();out=io.StringIO()
+  def child(cmd,env):
+   name=env['DASHBOARD_DIAGNOSTICS_STAGE']
+   if name=='forward':raise subprocess.TimeoutExpired('private command',1,stderr=b'private detail')
+   category='private_payload' if name=='news' else 'complete'
+   return subprocess.CompletedProcess(cmd,0,json.dumps({'status':'ok','category':category,'published':True}),'private stderr')
+  with patch.dict(m.os.environ,{},clear=True),patch.object(m,'_run_child',side_effect=child),patch('time.monotonic',side_effect=range(12)),patch('sys.stderr',err),patch('sys.stdout',out):
+   result=m.run_refresh(True)
+  self.assertEqual(result['stages']['forward'],{'status':'error','category':'stage_timeout','published':None})
+  self.assertEqual(out.getvalue(),'')
+  expected=[]
+  for name in ('notices','quotes','technical','news','forward','recommendations'):
+   status,category={'news':('ok','unknown_error'),'forward':('error','stage_timeout')}.get(name,('ok','complete'))
+   expected.append(f'[stage] {name} status={status} category={category} elapsed=1.0s')
+  self.assertEqual(err.getvalue().splitlines(),expected)
  def test_cli_initial_failure_does_not_print_exception(self):
   import io
   m=self.module();out=io.StringIO()

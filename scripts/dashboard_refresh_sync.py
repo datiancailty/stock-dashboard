@@ -4,7 +4,7 @@
 --publish uses the existing private writers and verified health RPCs only.
 """
 from __future__ import annotations
-import argparse,json,os,re,signal,subprocess,sys
+import argparse,json,os,re,signal,subprocess,sys,time
 from datetime import datetime,timedelta
 from functools import partial
 from pathlib import Path
@@ -26,6 +26,10 @@ def _run_child(command,env):
    child.wait(timeout=5)
    raise
   return subprocess.CompletedProcess(command,child.returncode,stdout,stderr)
+
+def _stage_timeout(name,publish):
+ # A deadline is not evidence that the forward writer rolled back.
+ return {'status':'error','category':'stage_timeout','published':None if name=='forward' and publish else False}
 
 def run_stage(name,args,publish,*,access_token=None):
  env=os.environ.copy()
@@ -78,10 +82,7 @@ def run_stage(name,args,publish,*,access_token=None):
   counts=payload.get('statusCounts')
   if isinstance(counts,dict) and set(counts)<= {'ready','missing','ambiguous','conflict','negated'} and all(type(v) is int and 0<=v<=50 for v in counts.values()):out['statusCounts']=counts
   return out
- except subprocess.TimeoutExpired:
-  unknown=name=='forward' and publish
-  return {'status':'error','category':'forward_rpc_result_unknown' if unknown else 'stage_timeout',
-          'published':None if unknown else False}
+ except subprocess.TimeoutExpired:return _stage_timeout(name,publish)
  except Exception:return {'status':'error','category':'stage_response_or_execution_failed','published':False}
 
 def run_refresh(publish=False,health_reporter=None,stage_callback=None):
@@ -114,12 +115,18 @@ def run_refresh(publish=False,health_reporter=None,stage_callback=None):
   if health_reporter is not None:health_reporter.stage(name,running)
   # Public forward collector now proves its own full official-source scan;
   # it no longer consumes the Part4 notice writer's result.
+  started=time.monotonic()
   try:
    value=stage_runner(name,args,publish)
    if not isinstance(value,dict) or value.get('status') not in ('ok','error','skipped'):raise ValueError()
    stages[name]=value
-  except subprocess.TimeoutExpired:stages[name]={'status':'error','category':'stage_timeout','published':False}
+  except subprocess.TimeoutExpired:stages[name]=_stage_timeout(name,publish)
   except Exception:stages[name]={'status':'error','category':'stage_response_or_execution_failed','published':False}
+  elapsed=time.monotonic()-started
+  stage=stages[name];category=stage.get('category')
+  if category not in ('stage_timeout','stage_failed','stage_response_or_execution_failed','forward_rpc_result_unknown'):
+   category=error_category(category)
+  print(f"[stage] {name} status={stage['status']} category={category} elapsed={elapsed:.1f}s",file=sys.stderr,flush=True)
   if stage_callback is not None:stage_callback(name,stages[name])
   if health_reporter is not None:health_reporter.stage(name,stages[name])
  complete=all(s['status']=='ok' for s in stages.values())

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 
 class SharedPrivateSessionTests(unittest.TestCase):
-    def test_part4_and_paused_ai_share_the_non_ai_runtime(self):
+    def test_part4_uses_the_non_ai_runtime(self):
         import part4_official_announcement_sync as part4
         import dashboard_private_session as session
         with patch('requests.post', side_effect=AssertionError('network on import')), \
@@ -16,11 +16,7 @@ class SharedPrivateSessionTests(unittest.TestCase):
                 patch.object(Path, 'read_text', side_effect=AssertionError('config on import')):
             importlib.reload(session)
             runtime = part4.load_private_worker_module()
-            self.assertIs(runtime, session, 'Part4 must not dynamically load the paused AI worker')
-            worker = importlib.import_module('plus_strategy_worker')
-            for name in ('WorkerError', 'load_config', 'refresh_session', 'keychain_read',
-                         'keychain_write', 'keychain_delete', 'private_rpc', 'login_request'):
-                self.assertIs(getattr(worker, name), getattr(session, name), name)
+            self.assertIs(runtime, session)
         self.assertFalse(hasattr(runtime, 'run_codex'))
         self.assertFalse(hasattr(runtime, 'main'))
 

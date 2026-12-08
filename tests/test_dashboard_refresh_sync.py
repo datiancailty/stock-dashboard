@@ -81,7 +81,6 @@ class RefreshTests(unittest.TestCase):
   with patch.object(m,'run_stage',side_effect=stage):m.run_refresh(False)
   commands=dict(calls)
   self.assertEqual(commands['forward'],['scripts/personal_dividend_refresh_sync.py'])
-  self.assertNotIn('--include-structured-pre-disclosures',commands['notices'])
   from types import SimpleNamespace
   for name in ('notices','forward','news'):
    with patch.dict(m.os.environ,{},clear=True),patch.object(m,'_run_child',return_value=SimpleNamespace(returncode=0,stdout='{"status":"ok","published":false}')) as child:

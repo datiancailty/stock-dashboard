@@ -17,15 +17,13 @@ class NoticeIdentityTests(unittest.TestCase):
         for codes in [None,[],[{'stock_code':'600999','short_name':'合成乙'}],'600000',[None]]:
             row=raw();row['codes']=codes
             with self.subTest(codes=codes),patch.object(m,'fetch_notice_page',return_value={'total_hits':1,'page_size':100,'list':[row]}):
-                events,_,coverage,_=m.scan_stock(STOCK,START,END)
+                events,coverage,_=m.scan_stock(STOCK,START,END)
             self.assertFalse(coverage.complete)
             self.assertEqual(events,[])
             with self.assertRaises(m.SyncError):m.ensure_complete_coverage([STOCK],[coverage])
-    def test_standalone_normalizers_reject_foreign_issuer(self):
+    def test_standalone_normalizer_rejects_foreign_issuer(self):
         row=raw();row['codes']=[{'stock_code':'600999','short_name':'合成乙'}]
         with self.assertRaises(m.SyncError):m.normalize_direct_event(STOCK,row,START,END)
-        row['title']='合成乙:2026年半年度报告'
-        with self.assertRaises(m.SyncError):m.normalize_generic_candidate(STOCK,row,START,END)
     def test_explicit_associated_foreign_issuer_is_not_relabelled(self):
         row=raw();row['codes'].append({'stock_code':'600999','short_name':'合成乙'})
         row['title']='合成乙:2026年中期利润分配预案公告'
@@ -34,8 +32,6 @@ class NoticeIdentityTests(unittest.TestCase):
         for title in ['合成乙2026年中期利润分配预案公告','合成乙股份有限公司2026年中期利润分配预案公告','合成甲:合成乙2026年中期利润分配预案公告']:
             row=raw();row['codes'].append({'stock_code':'600999','short_name':'合成乙'});row['title']=title
             with self.subTest(title=title),self.assertRaises(m.SyncError):m.normalize_direct_event(STOCK,row,START,END)
-        row['title']='合成乙2026年半年度报告'
-        with self.assertRaises(m.SyncError):m.normalize_generic_candidate(STOCK,row,START,END)
     def test_multisecurity_unknown_subject_is_rejected_not_assumed(self):
         row=raw();row['codes'].append({'stock_code':'600999','short_name':'合成乙'});row['title']='2026年中期利润分配预案公告'
         with self.assertRaises(m.SyncError):m.normalize_direct_event(STOCK,row,START,END)

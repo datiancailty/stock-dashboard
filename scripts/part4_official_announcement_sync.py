@@ -11,12 +11,6 @@ Primary source:
   sync can write.  Incomplete coverage fails closed and leaves private data
   unchanged.
 
-Optional secondary source:
-  The existing structured dividend query may corroborate a *pre-disclosed*
-  interim distribution hidden inside a generic report/board notice.  It never
-  changes the formal dividend numerator and is labelled ``中期分红预披露``.
-  It is not used to discover ordinary official dividend-plan notices.
-
 Authentication reuses the already configured local private Worker session:
 refresh token stays in macOS Keychain and this script prints only aggregate,
 sanitary status.  It never calls Codex and cannot trade.
@@ -39,18 +33,14 @@ from typing import Any, Iterable
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-import requests
-
 from dashboard_http import SyncError, safe_curl_json
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTICE_API = "https://np-anotice-stock.eastmoney.com/api/security/ann"
-MX_DATA_API = "https://mkapi2.dfcfs.com/finskillshub/api/claw/query"
 BEIJING = ZoneInfo("Asia/Shanghai")
 NOTICE_PAGE_SIZE = 100
 MAX_PAGES_PER_STOCK = 200
 MAX_PARALLEL_NOTICE_REQUESTS = 3
-MAX_STRUCTURED_CANDIDATES = 12
 PART4_WRITER_KEYCHAIN_SERVICE = "com.datiancailty.stock-dashboard.part4-writer-v1"
 PART4_WRITER_SECRET_BYTES = 32
 CODE_RE = re.compile(r"^\d{6}$")
@@ -59,9 +49,7 @@ ART_CODE_RE = re.compile(r"^AN\d{12,32}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
 
 # Title and official-column matching is intentionally narrow.  A generic annual
-# report or board resolution alone does not become a dividend notice.  The
-# optional structured reconciliation is the only path for a labelled
-# ``中期分红预披露`` record when a report contains a verified distribution policy.
+# report or board resolution alone does not become a dividend notice.
 DIVIDEND_TITLE_TERMS = (
     "分红",
     "利润分配",
@@ -74,10 +62,8 @@ DIVIDEND_TITLE_TERMS = (
     "股利分配",
 )
 DIVIDEND_COLUMN_TERMS = ("分配预案", "权益分派", "分红", "分配方案实施", "分配方案决议公告")
-GENERIC_INTERIM_DISCLOSURE_TERMS = ("半年度报告", "董事会", "监事会")
 IMPLEMENTATION_TITLE_REJECT_TERMS = ("不实施", "未实施", "取消", "终止", "预案", "拟", "待实施", "预披露")
 DIRECT_SOURCE = "东方财富公司公告"
-STRUCTURED_SOURCE = "东方财富公司公告 + 结构化分红核对"
 
 
 @dataclass(frozen=True)
@@ -319,29 +305,6 @@ def normalize_direct_event(stock: Stock, raw: dict[str, Any], window_start: date
     }
 
 
-def normalize_generic_candidate(stock: Stock, raw: dict[str, Any], window_start: date, window_end: date) -> dict[str, Any] | None:
-    event_date = official_notice_date(raw)
-    if event_date is None or not (window_start <= date.fromisoformat(event_date) <= window_end):
-        return None
-    art_code = str(raw.get("art_code") or raw.get("artCode") or "").strip()
-    title = re.sub(r"\s+", " ", str(raw.get("title") or "")).strip()
-    if not ART_CODE_RE.fullmatch(art_code) or not title:
-        return None
-    columns = normalize_columns(raw.get("columns"))
-    if any(term in title for term in GENERIC_INTERIM_DISCLOSURE_TERMS):
-        if not notice_belongs_to_stock(stock, raw):
-            return None
-        return {
-            "code": stock.code,
-            "name": stock.name,
-            "date": event_date,
-            "art_code": art_code,
-            "title": title,
-            "source_hash": source_evidence_hash(stock, art_code, event_date, title, columns, raw['codes']),
-        }
-    return None
-
-
 def fetch_notice_page(code: str, page: int, *, window_start: date | None = None, window_end: date | None = None) -> dict[str, Any]:
     params = {
         "sr": "-1",
@@ -377,9 +340,8 @@ def fetch_notice_page(code: str, page: int, *, window_start: date | None = None,
     return data
 
 
-def scan_stock(stock: Stock, window_start: date, window_end: date) -> tuple[list[dict[str, Any]], list[dict[str, Any]], ScanCoverage, int]:
+def scan_stock(stock: Stock, window_start: date, window_end: date) -> tuple[list[dict[str, Any]], ScanCoverage, int]:
     direct: list[dict[str, Any]] = []
-    generic: list[dict[str, Any]] = []
     seen_page_fingerprints: set[str] = set()
     seen_art_codes: set[str] = set()
     page = 1
@@ -439,9 +401,6 @@ def scan_stock(stock: Stock, window_start: date, window_end: date) -> tuple[list
                 event = normalize_direct_event(stock, raw, window_start, window_end)
                 if event is not None:
                     direct.append(event)
-                candidate = normalize_generic_candidate(stock, raw, window_start, window_end)
-                if candidate is not None:
-                    generic.append(candidate)
             if any(page_dates[index] < page_dates[index + 1] for index in range(len(page_dates) - 1)):
                 raise SyncError("official_notice_page_order_invalid")
             if previous_page_oldest is not None and page_dates and previous_page_oldest < page_dates[0]:
@@ -451,24 +410,22 @@ def scan_stock(stock: Stock, window_start: date, window_end: date) -> tuple[list
             if page == expected_pages:
                 if len(seen_art_codes) != declared_total_hits or official_notice_count != declared_total_hits:
                     raise SyncError("official_notice_page_count_mismatch")
-                return direct, generic, ScanCoverage(stock.code, page, True, None), official_notice_count
+                return direct, ScanCoverage(stock.code, page, True, None), official_notice_count
             page += 1
-        return direct, generic, ScanCoverage(stock.code, MAX_PAGES_PER_STOCK, False, "page_cap_reached"), official_notice_count
+        return direct, ScanCoverage(stock.code, MAX_PAGES_PER_STOCK, False, "page_cap_reached"), official_notice_count
     except SyncError as error:
-        return direct, generic, ScanCoverage(stock.code, page, False, error.category), official_notice_count
+        return direct, ScanCoverage(stock.code, page, False, error.category), official_notice_count
 
 
-def scan_watchlist(stocks: list[Stock], window_start: date, window_end: date) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[ScanCoverage], int]:
+def scan_watchlist(stocks: list[Stock], window_start: date, window_end: date) -> tuple[list[dict[str, Any]], list[ScanCoverage], int]:
     direct: list[dict[str, Any]] = []
-    generic: list[dict[str, Any]] = []
     coverage: list[ScanCoverage] = []
     official_notice_count = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_PARALLEL_NOTICE_REQUESTS) as pool:
         futures = [pool.submit(scan_stock, stock, window_start, window_end) for stock in stocks]
         for future in concurrent.futures.as_completed(futures):
-            events, candidates, result, count = future.result()
+            events, result, count = future.result()
             direct.extend(events)
-            generic.extend(candidates)
             coverage.append(result)
             official_notice_count += count
     direct_by_id: dict[str, dict[str, Any]] = {}
@@ -478,154 +435,11 @@ def scan_watchlist(stocks: list[Stock], window_start: date, window_end: date) ->
         if existing is not None and existing != item:
             raise SyncError("official_notice_id_conflict")
         direct_by_id[key] = item
-    generic_by_id: dict[str, dict[str, Any]] = {}
-    for item in generic:
-        key = f"eastmoney:{item['art_code']}"
-        if key not in direct_by_id:
-            generic_by_id[key] = item
     return (
         sorted(direct_by_id.values(), key=lambda item: (item["date"], item["code"], item["id"])),
-        sorted(generic_by_id.values(), key=lambda item: (item["date"], item["code"], item["art_code"])),
         sorted(coverage, key=lambda item: item.code),
         official_notice_count,
     )
-
-
-def dto_list(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    outer = payload.get("data")
-    inner = outer.get("data") if isinstance(outer, dict) else None
-    search = inner.get("searchDataResultDTO") if isinstance(inner, dict) else None
-    value = search.get("dataTableDTOList") if isinstance(search, dict) else None
-    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
-
-
-def table_values(dto: dict[str, Any], *labels: str) -> list[Any]:
-    raw_table = dto.get("table")
-    table: dict[str, Any] = raw_table if isinstance(raw_table, dict) else {}
-    for label in labels:
-        value = table.get(label)
-        if isinstance(value, list):
-            return value
-    raw_name_map = dto.get("nameMap")
-    if isinstance(raw_name_map, list):
-        name_map: dict[str, Any] = {str(index): value for index, value in enumerate(raw_name_map)}
-    elif isinstance(raw_name_map, dict):
-        name_map = raw_name_map
-    else:
-        name_map = {}
-    wanted = {str(label).strip() for label in labels}
-    for key, mapped in name_map.items():
-        value = table.get(str(key))
-        if str(mapped).strip() in wanted and isinstance(value, list):
-            return value
-    return []
-
-
-def period_kind(label: Any) -> tuple[int, str] | None:
-    text = re.sub(r"\s+", "", str(label or ""))
-    match = re.search(r"(20\d{2})(?:年)?(年度分配|年报|年度|中期分配|中报|半年度|中期)", text)
-    if not match:
-        return None
-    return int(match.group(1)), "annual" if match.group(2) in ("年度分配", "年报", "年度") else "interim"
-
-
-def structured_dividend_payload(stock: Stock, previous_complete_year: int) -> dict[str, Any]:
-    key = os.getenv("MX_APIKEY")
-    if not key:
-        raise SyncError("mx_apikey_missing")
-    query = (
-        f"{stock.name}{previous_complete_year}年度及{previous_complete_year + 1}年中期现金分红明细，"
-        "列出年度分配和中期分配的方案进度、每股股利税前、分红方案、股权登记日、除权除息日、派息日"
-    )
-    try:
-        response = requests.post(
-            MX_DATA_API,
-            headers={"apikey": key, "Content-Type": "application/json"},
-            json={"toolQuery": query},
-            timeout=45,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError) as error:
-        raise SyncError("structured_dividend_transport_failed") from error
-    if not isinstance(payload, dict) or payload.get("status") != 0:
-        raise SyncError("structured_dividend_response_failed")
-    return payload
-
-
-def extract_structured_interim_pre_disclosure(stock: Stock, payload: dict[str, Any], year: int) -> str | None:
-    plans: list[str] = []
-    for dto in dto_list(payload):
-        raw_table = dto.get("table")
-        table: dict[str, Any] = raw_table if isinstance(raw_table, dict) else {}
-        raw_heads = table.get("headName")
-        heads: list[Any] = raw_heads if isinstance(raw_heads, list) else []
-        progress = table_values(dto, "方案进度", "分红方案进度")
-        plan_values = table_values(dto, "分红方案")
-        for index, label in enumerate(heads):
-            parsed = period_kind(label)
-            if parsed != (year, "interim"):
-                continue
-            status = str(progress[index] if index < len(progress) else "").strip()
-            plan = re.sub(r"\s+", " ", str(plan_values[index] if index < len(plan_values) else "")).strip()
-            if "预披露" in status and "现金分红" in plan:
-                plans.append(plan[:300])
-    return sorted(set(plans))[0] if plans else None
-
-
-def structured_pre_disclosures(
-    candidates: list[dict[str, Any]], window_end: date, *, enabled: bool, requested_codes: set[str],
-    strict: bool = False,
-) -> tuple[list[dict[str, Any]], int, int]:
-    if not enabled:
-        return [], 0, 0
-    if not requested_codes:
-        raise SyncError("structured_codes_required")
-    by_code: dict[str, list[dict[str, Any]]] = {}
-    for item in candidates:
-        code = str(item["code"])
-        if code in requested_codes:
-            by_code.setdefault(code, []).append(item)
-    if set(by_code) != requested_codes:
-        raise SyncError("structured_candidate_not_found")
-    if len(by_code) > MAX_STRUCTURED_CANDIDATES:
-        raise SyncError("structured_candidate_cap_exceeded")
-    results: list[dict[str, Any]] = []
-    checked = 0
-    failures = 0
-    for code in sorted(by_code):
-        entries = sorted(by_code[code], key=lambda item: (str(item["date"]), str(item["title"])), reverse=True)
-        source_item = next((item for item in entries if "半年度报告" in str(item["title"])), entries[0])
-        stock = Stock(code=code, name=str(source_item["name"]))
-        checked += 1
-        try:
-            payload = structured_dividend_payload(stock, window_end.year - 1)
-            plan = extract_structured_interim_pre_disclosure(stock, payload, window_end.year)
-        except SyncError as error:
-            raise SyncError("structured_dividend_corroboration_failed") from error
-        if not plan:
-            if strict:
-                raise SyncError("structured_dividend_corroboration_missing")
-            # No corroboration is not a negative dividend fact. Omit only this
-            # supplement; the RPC upserts supplied events, retaining absent IDs.
-            failures += 1
-            continue
-        results.append(
-            {
-                "id": f"eastmoney:{source_item['art_code']}",
-                "date": str(source_item["date"]),
-                "code": stock.code,
-                "name": stock.name,
-                "type": "中期分红预披露",
-                "stage": "pre_disclosure",
-                "title": f"{stock.name}: {window_end.year}中期分红预披露",
-                "description": f"结构化分红核对 · {plan}",
-                "source": STRUCTURED_SOURCE,
-                "sourceUrl": announcement_url(stock.code, str(source_item["art_code"])),
-                "sourceHash": str(source_item["source_hash"]),
-            }
-        )
-    return results, checked, failures
 
 
 def ensure_complete_coverage(stocks: list[Stock], coverage: list[ScanCoverage]) -> None:
@@ -635,31 +449,14 @@ def ensure_complete_coverage(stocks: list[Stock], coverage: list[ScanCoverage]) 
         raise SyncError("official_notice_coverage_incomplete")
 
 
-def merge_events(direct: list[dict[str, Any]], supplements: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    merged: dict[str, dict[str, Any]] = {}
-    for event in [*direct, *supplements]:
-        key = str(event["id"])
-        existing = merged.get(key)
-        # A direct plan notice is stronger than the generic-report structured
-        # supplement sharing the same official article ID.
-        if existing is not None and existing.get("source") == DIRECT_SOURCE:
-            continue
-        merged[key] = event
-    return sorted(merged.values(), key=lambda item: (item["date"], item["code"], item["id"]))
-
-
 def aggregate_summary(
     stocks: list[Stock],
     coverage: list[ScanCoverage],
     official_notice_count: int,
-    direct: list[dict[str, Any]],
-    supplements: list[dict[str, Any]],
-    structured_checked: int,
-    structured_failures: int,
+    events: list[dict[str, Any]],
     window_start: date,
     window_end: date,
 ) -> dict[str, Any]:
-    events = merge_events(direct, supplements)
     type_counts: dict[str, int] = {}
     for item in events:
         label = str(item["type"])
@@ -672,12 +469,12 @@ def aggregate_summary(
         "coverageComplete": len(stocks) == len(coverage) and all(item.complete and not item.error for item in coverage),
         "officialNoticeCount": official_notice_count,
         "selectedDividendNoticeCount": len(events),
-        "directOfficialDividendNoticeCount": len(direct),
-        "structuredPreDisclosureCount": len(supplements),
-        "structuredCandidateCount": structured_checked,
-        "structuredFailureCount": structured_failures,
-        "warnings": ([{"category": "structured_dividend_corroboration_missing", "count": structured_failures}]
-                     if structured_failures else []),
+        "directOfficialDividendNoticeCount": len(events),
+        # Retain the production summary shape for official-only runs.
+        "structuredPreDisclosureCount": 0,
+        "structuredCandidateCount": 0,
+        "structuredFailureCount": 0,
+        "warnings": [],
         "selectedByType": type_counts,
         "source": "eastmoney_official_announcement_api",
     }
@@ -690,23 +487,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--to", dest="window_end", help="YYYY-MM-DD inclusive")
     parser.add_argument("--include-implementation-dates", action="store_true", help="collect and verify registration/ex-dividend/payment dates; requires the forward date-ledger migration")
     parser.add_argument("--rotate-writer", action="store_true", help="replace the local Keychain writer capability")
-    parser.add_argument(
-        "--include-structured-pre-disclosures",
-        action="store_true",
-        help="corroborate generic interim disclosures with the existing structured dividend source",
-    )
-    parser.add_argument(
-        "--structured-code",
-        action="append",
-        default=[],
-        metavar="CODE",
-        help="six-digit code to explicitly corroborate as a structured interim pre-disclosure; repeatable",
-    )
     parser.add_argument("--dry-run", action="store_true", help="scan only; never invoke the private write RPC")
-    parser.add_argument(
-        "--strict-structured-pre-disclosures", action="store_true",
-        help="manual verification: fail if optional structured corroboration is missing",
-    )
     return parser.parse_args()
 
 
@@ -714,7 +495,7 @@ def main() -> int:
     args = parse_args()
     try:
         if args.command == "init-writer":
-            if args.window_start or args.window_end or args.structured_code or args.include_structured_pre_disclosures or args.strict_structured_pre_disclosures or args.dry_run or args.include_implementation_dates:
+            if args.window_start or args.window_end or args.dry_run or args.include_implementation_dates:
                 raise SyncError("part4_writer_init_arguments_invalid")
             worker = load_private_worker_module()
             try:
@@ -730,25 +511,10 @@ def main() -> int:
         window_end = parse_iso_date(args.window_end, "window_end")
         if window_start > window_end or (window_end - window_start).days > 366:
             raise SyncError("window_range_invalid")
-        requested_structured_codes = {str(code).strip() for code in args.structured_code}
-        if any(not CODE_RE.fullmatch(code) for code in requested_structured_codes):
-            raise SyncError("structured_code_invalid")
-        if (requested_structured_codes or args.strict_structured_pre_disclosures) and not args.include_structured_pre_disclosures:
-            raise SyncError("structured_flag_required")
-        if args.include_structured_pre_disclosures and not requested_structured_codes:
-            raise SyncError("structured_codes_required")
         worker, config, access_token = load_private_session()
         stocks = private_watchlist(worker, config, access_token)
-        direct, candidates, coverage, official_notice_count = scan_watchlist(stocks, window_start, window_end)
+        events, coverage, official_notice_count = scan_watchlist(stocks, window_start, window_end)
         ensure_complete_coverage(stocks, coverage)
-        supplements, structured_checked, structured_failures = structured_pre_disclosures(
-            candidates,
-            window_end,
-            enabled=bool(args.include_structured_pre_disclosures),
-            requested_codes=requested_structured_codes,
-            strict=bool(args.strict_structured_pre_disclosures),
-        )
-        events = merge_events(direct, supplements)
         date_events = []
         if args.include_implementation_dates:
             from part4_date_sync import collect_dates
@@ -760,10 +526,7 @@ def main() -> int:
             stocks,
             coverage,
             official_notice_count,
-            direct,
-            supplements,
-            structured_checked,
-            structured_failures,
+            events,
             window_start,
             window_end,
         )

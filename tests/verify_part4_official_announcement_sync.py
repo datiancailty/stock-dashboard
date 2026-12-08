@@ -33,10 +33,6 @@ def load(path: Path, name: str):
     return module
 
 
-def mx_payload(dtos: list[dict]) -> dict:
-    return {"data": {"data": {"searchDataResultDTO": {"dataTableDTOList": dtos}}}}
-
-
 def direct_raw(art_code: str, title: str, columns: list[str], day: str = "2026-08-29") -> dict:
     return {
         "art_code": art_code,
@@ -99,18 +95,18 @@ def main() -> None:
         }
 
     setattr(sync, "fetch_notice_page", fake_fetch)
-    events, candidates, coverage, count = sync.scan_stock(stock, start, end)
+    events, coverage, count = sync.scan_stock(stock, start, end)
     setattr(sync, "fetch_notice_page", old_fetch)
     assert calls == [1, 2]
     assert coverage.complete and coverage.error is None and coverage.pages == 2
-    assert len(events) == 1 and not candidates and count == 2
+    assert len(events) == 1 and count == 2
 
     def fake_unordered_fetch(code: str, page: int, **window) -> dict:
         if page == 1:
             return {"list":[direct_raw("AN202608010000000001","合成标的:普通公告",[],"2026-08-01")],"page_size":1,"total_hits":2}
         return {"list":[direct_raw("AN202608281828644258","合成标的:关于中期利润分配方案的公告",["分配预案"])],"page_size":1,"total_hits":2}
     setattr(sync, "fetch_notice_page", fake_unordered_fetch)
-    _, _, unordered_coverage, _ = sync.scan_stock(stock, start, end)
+    _, unordered_coverage, _ = sync.scan_stock(stock, start, end)
     setattr(sync, "fetch_notice_page", old_fetch)
     assert not unordered_coverage.complete and unordered_coverage.error == "official_notice_cross_page_order_invalid", "unordered pages must fail closed"
 
@@ -119,26 +115,10 @@ def main() -> None:
             return {"list":[direct_raw("AN202608281828644258","合成标的:关于中期利润分配方案的公告",["分配预案"]),direct_raw("AN202608281828644257","合成标的:分红方案公告",["分配预案"])],"page_size":2,"total_hits":4}
         return {"list":[direct_raw("AN202608281828644257","合成标的:分红方案公告",["分配预案"]),direct_raw("AN202608281828644256","合成标的:权益分派实施公告",["权益分派"])],"page_size":2,"total_hits":4}
     setattr(sync, "fetch_notice_page", fake_duplicate_fetch)
-    _, _, duplicate_coverage, _ = sync.scan_stock(stock, start, end)
+    _, duplicate_coverage, _ = sync.scan_stock(stock, start, end)
     setattr(sync, "fetch_notice_page", old_fetch)
     assert not duplicate_coverage.complete and duplicate_coverage.error == "official_notice_pagination_duplicate_identifier", "cross-page duplicate IDs must fail closed"
     assert sync.event_type_for("不实施利润分配的公告", ["分配预案"])[1] == "proposal"
-
-    structured = mx_payload(
-        [
-            {
-                "table": {"headName": ["2026年中期分配"], "f_progress": ["预披露"], "f_plan": ["现金分红金额占净利润的比例为35%"]},
-                "nameMap": {"f_progress": "方案进度", "f_plan": "分红方案"},
-            }
-        ]
-    )
-    assert sync.extract_structured_interim_pre_disclosure(stock, structured, 2026) == "现金分红金额占净利润的比例为35%"
-    assert sync.period_kind("2026年中期分配") == (2026, "interim")
-    assert sync.period_kind("2026中报") == (2026, "interim")
-
-    supplement = {**plan, "source": sync.STRUCTURED_SOURCE, "type": "中期分红预披露", "stage": "pre_disclosure"}
-    merged = sync.merge_events([plan], [supplement])
-    assert len(merged) == 1 and merged[0]["source"] == sync.DIRECT_SOURCE
 
     try:
         sync.ensure_complete_coverage([stock], [sync.ScanCoverage(code=stock.code, pages=1, complete=False, error="timeout")])
@@ -215,7 +195,6 @@ def main() -> None:
     print("official_title_and_column_classification=true")
     print("generic_report_not_silently_promoted=true")
     print("pagination_and_coverage_gate_fail_closed=true")
-    print("structured_pre_disclosure_is_explicitly_labeled=true")
     print("no_private_config_keychain_session_or_network_used=true")
 
 

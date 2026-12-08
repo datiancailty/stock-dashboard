@@ -35,20 +35,12 @@ class NewsTests(unittest.TestCase):
             {'art_code':'AN202401011234567890','title':'旧公告','notice_date':'2024-01-01 00:00:00','codes':[{'stock_code':'600036'}]}]}}
         calls=[]
         def fetch(code,page):calls.append((code,page));return pages[code]
-        with patch.object(m.part4,'fetch_notice_page',side_effect=fetch), patch.object(m.requests,'post',side_effect=AssertionError('MX forbidden')):
+        with patch.object(m.part4,'fetch_notice_page',side_effect=fetch), patch('requests.post',side_effect=AssertionError('MX forbidden')):
             rows=m.query_public_notices([STOCKS[0]],'2025-01-01',now=NOW)
         self.assertEqual(len(rows),1);self.assertEqual(rows[0]['code'],'600036')
         self.assertEqual(calls,[('600036',1)])
         self.assertIn('公告索引',rows[0]['source'])
         self.assertEqual(rows[0]['content'],'')
-
-    def test_nested_weekly_quota_overrides_successful_empty_news_table(self):
-        m=self.module()
-        class Response:
-            def raise_for_status(self):pass
-            def json(self):return {'status':0,'data':{'data':{'message':'本周金融数据量已达到上限','llmSearchResponse':{'data':[]}}}}
-        with patch.dict(m.os.environ,{'MX_APIKEY':'synthetic'}),patch.object(m.requests,'post',return_value=Response()):
-            with self.assertRaises(m.NewsSyncError):m.query_news(STOCKS,'2025-01-01')
 
     def test_mapping_preserves_legacy_identity_and_news_provenance(self):
         m = self.module()
@@ -147,26 +139,6 @@ class NewsTests(unittest.TestCase):
                 m.sync(publish=True, query_fn=failing, clock=lambda: NOW)
             self.assertEqual(len(writes), 1)
             self.assertEqual(old, original)
-
-    def test_provider_contract_distinguishes_empty_results_from_broken_envelopes(self):
-        m = self.module()
-        self.assertTrue(callable(getattr(m, 'query_news', None)), 'strict legacy provider adapter missing')
-        class Response:
-            def raise_for_status(self):
-                pass
-            def json(self):
-                return payload
-        for payload in [None, {}, {'status': 0}, {'status': 0, 'data': {}},
-                        {'status': 0, 'data': {'data': {'llmSearchResponse': {'data': None}}}},
-                        {'status': 1, 'message': 'secret'}, {'status': False, 'data': {}}]:
-            with self.subTest(payload=payload), patch.dict(m.os.environ, {'MX_APIKEY': 'fake-test-only'}), \
-                 patch.object(m.requests, 'post', return_value=Response()), self.assertRaises(m.NewsSyncError):
-                m.query_news(STOCKS, '2025-01-01')
-        payload = {'status': 0, 'data': {'data': {'llmSearchResponse': {'data': []}}}}
-        with patch.dict(m.os.environ, {'MX_APIKEY': 'fake-test-only'}), patch.object(m.requests, 'post', return_value=Response()) as post:
-            self.assertEqual(m.query_news(STOCKS, '2025-01-01'), [])
-            self.assertEqual(post.call_args.args[0], 'https://mkapi2.dfcfs.com/finskillshub/api/claw/news-search')
-            self.assertIn('招商银行、浦发银行自2025-01-01以来', post.call_args.kwargs['json']['query'])
 
     def test_cli_is_opt_in_and_never_prints_private_exception(self):
         m = self.module()

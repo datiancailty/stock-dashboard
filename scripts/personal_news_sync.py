@@ -9,16 +9,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
-import requests
 from datetime import datetime, timedelta
 import dashboard_news_normalization as news
 import part4_official_announcement_sync as part4
 from zoneinfo import ZoneInfo
 
 BJ = ZoneInfo("Asia/Shanghai")
-NEWS_SEARCH_API = "https://mkapi2.dfcfs.com/finskillshub/api/claw/news-search"
 
 
 class NewsSyncError(RuntimeError):
@@ -126,38 +123,6 @@ def map_items(raw_items: list[dict], stocks: list[dict], old_items: list[dict], 
         validate_item(additions[-1], now)
         known.add(uid)
     return additions
-
-
-def query_news(stocks: list[dict], since: str) -> list[dict]:
-    """Legacy endpoint, query text and auth; malformed success is NOT zero hits.
-
-    Unlike the historical public writer's permissive .get(..., []) fallback, every nesting
-    level and the final array must actually exist before scan success advances.
-    MX_APIKEY must be provisioned by the authorized caller; no auth setup here.
-    """
-    names = '、'.join(stock['name'] for stock in stocks)
-    query = (f'{names}自{since}以来，与现金分红、利润分配、分红派息实施、股东回报规划、'
-             '分红比例承诺相关的最新公司公告和权威新闻。优先公司公告，保留原始来源链接。')
-    try:
-        key = os.environ['MX_APIKEY']
-        if not key:
-            raise ValueError('missing key')
-        response = requests.post(NEWS_SEARCH_API, headers={'apikey': key, 'Content-Type': 'application/json'},
-                                 json={'query': query}, timeout=45)
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict) or type(payload.get('status')) is not int or payload['status'] != 0:
-            raise ValueError('status')
-        inner = payload['data']['data']
-        messages = [node.get('message', '') for node in (payload, payload.get('data', {}), inner) if isinstance(node, dict)]
-        if any(re.search(r'达到上限|已达上限|额度|限流|quota|rate.?limit', str(message), re.I) for message in messages):
-            raise ValueError('provider_business_limit')
-        rows = inner['llmSearchResponse']['data']
-        if not isinstance(rows, list) or len(rows) > 1000 or any(not isinstance(r, dict) for r in rows):
-            raise ValueError('rows')
-        return rows
-    except Exception:
-        raise NewsSyncError('news_search_failed_preserving') from None
 
 
 def query_public_notices(stocks, since, *, now=None):

@@ -1,6 +1,6 @@
-# Dashboard 公开交接 · v2026.12.08.4
+# Dashboard 公开交接 · v2026.12.08.5
 
-本版移除旧 Mac 调度器、独立分红发布入口和历史回测／写入脚本，并保留现役采集与发布验证。
+本版移除旧 AI 策略 Worker、MX 新闻检索和可选 MX 预披露查询。新闻继续读取公开公告索引，公告继续同步实施日期并核验发布读回；历史策略结果和现役认证不变。
 
 Part 0 与其轮询已从前端移除，默认打开 Part 1。Part 1—6 与六阶段日更保留。GitHub Pages 只提供页面；[GitHub Actions](.github/workflows/daily-refresh.yml) 运行公告、行情、技术指标、新闻、前瞻分红和推荐结果，并通过已认证 RPC 发布与读回。公告与前瞻仍独立扫描。 Supabase Auth 和 RLS 约束私有读写。
 
@@ -18,4 +18,4 @@ Part 0 与其轮询已从前端移除，默认打开 Part 1。Part 1—6 与六�
 2. 定时开关保持未设，在 `main` 手动运行 **Dashboard daily refresh**。这是真实发布；关注六阶段与健康读回，不把源码发布视为实跑成功。前瞻整批保留仍不发布，单股降级的混合发布不算全量新鲜。
 3. 首跑通过后，在 **Variables** 设置 `DASHBOARD_SCHEDULE_ENABLED=true`。上述步骤不用于重复切换现网，也不授权执行线上 SQL、交易任务或恢复旧私有桥。
 
-离线验证：从 `tests/` 运行 Python unittest、两个 `verify_*.py` 和剩余 Node 测试。浏览器测试仅用合成数据；私有凭据、运行文件和日志不作为构建产物上传。上一版源码回滚点为 `v2026.12.08.3`。
+离线验证：从 `tests/` 运行 Python unittest、`verify_part4_official_announcement_sync.py` 和 Node 测试。浏览器测试仅用合成数据；私有凭据、运行文件和日志不作为构建产物上传。上一版源码回滚点为 `v2026.12.08.4`。

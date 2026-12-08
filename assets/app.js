@@ -5,7 +5,7 @@ const SUPABASE_FUNCTIONS_BASE=SUPABASE_URL?`${SUPABASE_URL}/functions/v1`:'';
 let supabaseClient=null,authSession=null,currentUsername='',privateLoadInFlight=null;
 let personalMigrationState=null,personalLoadedParts=new Set(),personalPartLoads=new Map(),personalPartErrors=new Map();
 let market={stocks:[],events:[],updatedAt:null},marketLoaded=false;
-const FRONTEND_VERSION='20261208-ui-1';
+const FRONTEND_VERSION='20261208-part2-2';
 let refreshHealth=null,refreshHealthReadFailed=false;
 let personalOperationGeneration=0;
 let newsMemory={items:[],updatedAt:null,lastScanAt:null};
@@ -113,7 +113,7 @@ function showMessage(title,text){$('#messageTitle').textContent=title;$('#messag
 function switchTab(id){const personalPart=!!personalRpcForPage(id);document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));if(id==='holdings')renderHoldings();if(id==='positions')renderPositions();if(id==='grid')renderGrid();if(id==='calendar')renderCalendar();if(id==='news')renderNews();if(id==='strategy')renderStrategy();if(personalPart){if(authSession)void loadPersonalPart(id);else openLogin();}}
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
 
-function render(){renderRefreshHealth();renderHoldings();renderPositions();renderGrid();renderCalendar();renderNews();renderStrategy();const d=market.updatedAt?new Date(market.updatedAt):null;$('#updateText').textContent=d?`私有行情快照采集 · ${d.toLocaleString('zh-CN',{hour12:false})}`:'私有快照 · 登录后读取';}
+function render(){syncPrivateStripVisibility();renderRefreshHealth();renderHoldings();renderPositions();renderGrid();renderCalendar();renderNews();renderStrategy();const d=market.updatedAt?new Date(market.updatedAt):null;$('#updateText').textContent=d?`私有行情快照采集 · ${d.toLocaleString('zh-CN',{hour12:false})}`:'私有快照 · 登录后读取';}
 function watchlistPayload(items){
   return items.map(item=>({...((item.payload&&typeof item.payload==='object')?item.payload:{}),...item,code:String(item.code),name:String(item.name||item.code)}));
 }
@@ -235,26 +235,59 @@ function bollItems(){const heldCodes=new Set(trackedStocks.filter(h=>Number(h.pa
 function bollYield(s){const dividend=forwardGridDividend(s),price=Number(s.price);return dividend!==null&&Number.isFinite(price)&&price>0?dividend/price*100:null;}
 function bollLevels(s){const buyStart=s.hydropower?4:5,sellStart=s.hydropower?3:4;return {sell:Array.from({length:bollSettings.sellCount},(_,i)=>sellStart-i*bollSettings.sellStep).filter(x=>x>0).reverse(),buy:Array.from({length:bollSettings.buyCount},(_,i)=>buyStart+i*bollSettings.buyStep)};}
 function bollSignal(s,type){const y=bollYield(s),b=s.weeklyBoll,buy=(s.hydropower?4:5)-bollSettings.yieldDev,sell=(s.hydropower?3:4)+bollSettings.yieldDev;if(type==='持仓')return s.holding;if(type==='买点下轨')return !!b&&y>=buy&&s.price<=b.lower*(1+bollSettings.lowDev/100);if(type==='卖点上轨')return forwardGridDividend(s)!==null&&!!b&&y<=sell&&s.price>=b.upper*(1-bollSettings.highDev/100);if(type==='近下轨')return !!b&&Math.abs((s.price-b.lower)/b.lower*100)<=bollSettings.lowDev;if(type==='近上轨')return !!b&&Math.abs((s.price-b.upper)/b.upper*100)<=bollSettings.highDev;return type==='全部'||s.group===type;}
-function bollTrack(value,current,label){if(!value)return '<span class="muted">待更新</span>';const delta=(value/current-1)*100;return `<strong>${money(value)}</strong><small class="${delta>=0?'boll-up':'boll-down'}">${delta>=0?'+':''}${delta.toFixed(2)}%</small>`;}
-function bollTargetCell(s,y,type,index){const dividend=forwardGridDividend(s);if(dividend===0)return `<td class="boll-target ${type}"><div class="boll-target-box"><strong>—</strong><small>已确认无现金分红</small></div></td>`;if(!dividend||!s.price)return `<td class="boll-target ${type}"><div class="boll-target-box"><strong>—</strong><small>待公告分红</small></div></td>`;const target=dividend/(y/100),currentY=bollYield(s),reached=type==='buy'?currentY>=y:currentY<=y,delta=(target/s.price-1)*100,level=Math.min(index,3);return `<td class="boll-target ${type} ${reached?'reached':''} level-${level}"><div class="boll-target-box"><strong>${money(target)}</strong><small>${reached?'已达':`${delta>=0?'需涨':'需跌'} ${Math.abs(delta).toFixed(1)}%`}</small></div></td>`;}
-function bollVisual(s){
-  const b=s.weeklyBoll||{};
-  const price=Number(s.price),lower=Number(b.lower),middle=Number(b.middle),upper=Number(b.upper);
-  if(!price||!lower||!middle||!upper||upper<=lower)return '<td class="boll-visual-cell"><span class="muted">待BOLL更新</span></td>';
-  const clamp=n=>Math.max(0,Math.min(100,n));
-  const position=clamp((price-lower)/(upper-lower)*100);
-  const middlePosition=clamp((middle-lower)/(upper-lower)*100);
-  const markerX=Math.max(6,Math.min(230,position/100*236));
-  const middleX=middlePosition/100*236;
-  const anchor=markerX<34?'start':markerX>202?'end':'middle';
-  const status=price<lower?'下轨下方':price<middle?'下中轨之间':price<=upper?'中上轨之间':'上轨上方';
-  const distance=(price-middle)/middle*100;
-  const tone=price<middle?'low':'high';
-  return `<td class="boll-visual-cell"><div class="boll-visual" title="前复权周BOLL"><div class="boll-visual-top"><b>${escapeHtml(status)}</b><span class="${tone}">距中轨 ${distance>=0?'+':''}${distance.toFixed(2)}%</span></div><svg class="boll-visual-svg" viewBox="0 0 236 62" role="img" aria-label="现价${price.toFixed(2)}，下轨${lower.toFixed(2)}，中轨${middle.toFixed(2)}，上轨${upper.toFixed(2)}"><line class="lower-rail" x1="0" y1="25" x2="${middleX}" y2="25"/><line class="upper-rail" x1="${middleX}" y1="25" x2="236" y2="25"/><g class="ticks"><line x1="0" y1="17" x2="0" y2="34"/><line x1="${middleX}" y1="17" x2="${middleX}" y2="34"/><line x1="236" y1="17" x2="236" y2="34"/></g><text class="current-price" x="${markerX}" y="10" text-anchor="${anchor}">${price.toFixed(2)}</text><circle class="current-ring" cx="${markerX}" cy="25" r="7"/><circle class="current-dot" cx="${markerX}" cy="25" r="3"/><g class="boll-svg-labels"><text x="0" y="47" text-anchor="start">${lower.toFixed(2)}</text><text x="0" y="59" text-anchor="start" class="sub">下轨</text><text x="${middleX}" y="47" text-anchor="middle">${middle.toFixed(2)}</text><text x="${middleX}" y="59" text-anchor="middle" class="sub">中轨</text><text x="236" y="47" text-anchor="end">${upper.toFixed(2)}</text><text x="236" y="59" text-anchor="end" class="sub">上轨</text></g></svg></div></td>`;
+function bollTargetCell(s,y,type,split=false){
+  const dividend=forwardGridDividend(s),currentY=bollYield(s);
+  let value='—',sub=dividend===0?'已确认无现金分红':'待公告分红',hit=false;
+  if(dividend>0&&currentY!==null){
+    const target=dividend/(y/100),delta=(target/s.price-1)*100;
+    hit=type==='buy'?currentY>=y:currentY<=y;
+    value=money(target);
+    sub=hit?'已达':`${delta>=0?'需涨':'需跌'} ${Math.abs(delta).toFixed(1)}%`;
+  }else if(dividend>0){sub='待更新现价';}
+  return `<td${split?' class="split-buy"':''}><div class="t-box num${hit?' '+type+'-hit':''}"><strong>${value}</strong><small>${sub}</small></div></td>`;
 }
-function bollRow(s){const b=s.weeklyBoll||{},levels=bollLevels(s),yieldRate=bollYield(s),gridDividend=forwardGridDividend(s),cells=[...levels.sell.map((y,i)=>bollTargetCell(s,y,'sell',i)),...levels.buy.map((y,i)=>bollTargetCell(s,y,'buy',i))].join('');return `<tr><td><b>${escapeHtml(s.name)}</b>${s.holding?'<span class="boll-holding">持仓</span>':''}<div class="stock-code">${escapeHtml(s.code)}</div></td><td><strong>${Number.isFinite(s.price)&&s.price>0?money(s.price):'—'}</strong></td><td class="boll-track boll-track-up">${bollTrack(b.upper,s.price,'上轨')}</td><td class="boll-track boll-track-mid">${bollTrack(b.middle,s.price,'中轨')}</td><td class="boll-track boll-track-down">${bollTrack(b.lower,s.price,'下轨')}</td>${bollVisual(s)}<td class="boll-yield"><strong>${yieldRate===null?'—':`${yieldRate.toFixed(2)}%`}</strong></td><td><strong>${gridDividend===null?'—':gridDividend.toFixed(3)}</strong></td>${cells}</tr>`;}
-function renderBollChips(){const names=normalizedPart2Groups().map(g=>g.name);const labels=['全部','★ 持仓','买点下轨','卖点上轨','近下轨','近上轨',...names,'✎ 编辑'];$('#bollChips').innerHTML=labels.map(label=>`<button class="boll-chip ${bollFilter===label.replace('★ ','')?'active':''}" data-boll-filter="${escapeHtml(label)}">${escapeHtml(label)}</button>`).join('');document.querySelectorAll('[data-boll-filter]').forEach(button=>button.onclick=()=>{const value=button.dataset.bollFilter;if(value==='✎ 编辑')return openBollManage();bollFilter=value.replace('★ ','');renderBollGrid();});}
-function renderBollGrid(){if(!$('#bollGroups'))return;const historyState=privateHistoryStatusHtml('positions','Part 2 周 BOLL 历史网格');if(historyState){$('#bollChips').innerHTML='';$('#bollGroups').innerHTML=historyState;return;}renderBollChips();let items=bollItems().filter(item=>bollSignal(item,bollFilter));items.sort((a,b)=>bollSort==='yield'?bollYield(b)-bollYield(a):a.price-b.price);const groups=normalizedPart2Groups().filter(group=>items.some(item=>item.group===group.name));$('#bollGroups').innerHTML=groups.map(group=>{const list=items.filter(item=>item.group===group.name),levels=bollLevels(list[0]),count=Math.max(levels.sell.length,levels.buy.length),heads=[...levels.sell.map(y=>`<th class="boll-sell-head">${y}%</th>`),...levels.buy.map((y,i)=>`<th class="boll-buy-head ${i===0?'split':''}">${y}%</th>`)].join('');return `<section class="boll-group ${bollCollapsed.has(group.name)?'collapsed':''}" data-boll-group="${escapeHtml(group.name)}"><button class="boll-group-head"><span>⌄</span>${escapeHtml(group.name)}${group.hydropower?'<em>水电阈值</em>':''}<i>${list.length}</i></button><div class="boll-table-wrap"><table class="boll-table${count>=6&&count<=8?' boll-wide':''}"><thead><tr><th>股票</th><th>现价</th><th class="boll-track-head boll-track-head-up">上轨</th><th class="boll-track-head boll-track-head-mid">中轨</th><th class="boll-track-head boll-track-head-down">下轨</th><th class="boll-visual-head">当前位置</th><th>计算股息率</th><th>每股分红(元)</th>${heads}</tr></thead><tbody>${list.map(bollRow).join('')}</tbody></table><div class="boll-formula">周BOLL：前复权周K · BOLL(20,2) · 样本标准差。橙色买入网格，绿色卖出网格；颜色越深信号越强，“已达”表示现价已触及该档。</div></div></section>`;}).join('')||'<p class="muted empty">当前筛选没有匹配标的。</p>';document.querySelectorAll('.boll-group-head').forEach(button=>button.onclick=()=>{const name=button.parentElement.dataset.bollGroup;bollCollapsed.has(name)?bollCollapsed.delete(name):bollCollapsed.add(name);renderBollGrid();});}
+function bollVisual(s){
+  const b=s.weeklyBoll||{},price=Number(s.price),lower=Number(b.lower),middle=Number(b.middle),upper=Number(b.upper);
+  if(![price,lower,middle,upper].every(n=>Number.isFinite(n)&&n>0)||upper<=lower)return '<td><span class="muted">待BOLL更新</span></td>';
+  const diffMid=(price-middle)/middle*100,isHigh=diffMid>=0;
+  const pct=Math.max(4,Math.min(96,(price-lower)/(upper-lower)*100));
+  const zone=price>=upper?'上轨上方':price>=middle?'中上轨之间':price>=lower?'中下轨之间':'下轨下方';
+  return `<td><div class="boll-vis"><div class="boll-vis-top">
+              <span class="boll-zone">${zone}</span>
+              <span class="boll-diff num ${isHigh ? 'high' : 'low'}">距中轨 ${diffMid >= 0 ? '+' : ''}${diffMid.toFixed(2)}%</span>
+            </div>
+            <div class="boll-rail">
+              <i class="boll-rail-mid"></i>
+              <span class="boll-dot ${isHigh ? '' : 'low'}" data-left="${pct}"></span>
+            </div>
+            <div class="boll-nums num">
+              <span class="n-low"><b>${lower.toFixed(2)}</b><small>下轨</small></span>
+              <span class="n-mid"><b>${middle.toFixed(2)}</b><small>中轨</small></span>
+              <span class="n-high"><b>${upper.toFixed(2)}</b><small>上轨</small></span>
+            </div>
+          </div></td>`;
+}
+function bollRow(s){
+  const levels=bollLevels(s),y=bollYield(s),dividend=forwardGridDividend(s);
+  return `<tr>
+        <td class="left"><span class="stock-name">${escapeHtml(s.name)}</span><span class="stock-code num">${escapeHtml(s.code)}</span></td>
+        <td class="num"><span class="px-main">${Number.isFinite(s.price)&&s.price>0?money(s.price):'—'}</span><span class="px-yield">${y===null?'—':`${y.toFixed(2)}%`}</span></td>
+        <td class="num dps-val">${dividend===null?'—':dividend.toFixed(3)}</td>
+        ${bollVisual(s)}
+        ${levels.sell.map(y=>bollTargetCell(s,y,'sell')).join('')}
+        ${levels.buy.map((y,i)=>bollTargetCell(s,y,'buy',i===0)).join('')}
+      </tr>`;
+}
+function renderBollChips(){const names=normalizedPart2Groups().map(g=>g.name);const labels=['全部','★ 持仓','买点下轨','卖点上轨','近下轨','近上轨',...names,'✎ 编辑'];$('#bollChips').innerHTML=labels.map(label=>`<button class="chip ${bollFilter===label.replace('★ ','')?'active':''}" data-boll-filter="${escapeHtml(label)}">${escapeHtml(label)}</button>`).join('');document.querySelectorAll('[data-boll-filter]').forEach(button=>button.onclick=()=>{const value=button.dataset.bollFilter;if(value==='✎ 编辑')return openBollManage();bollFilter=value.replace('★ ','');renderBollGrid();});}
+function renderBollGrid(){if(!$('#bollGroups'))return;const historyState=privateHistoryStatusHtml('positions','Part 2 周 BOLL 历史网格');if(historyState){$('#bollChips').innerHTML='';$('#bollGroups').innerHTML=historyState;return;}renderBollChips();let items=bollItems().filter(item=>bollSignal(item,bollFilter));items.sort((a,b)=>bollSort==='yield'?bollYield(b)-bollYield(a):a.price-b.price);const groups=normalizedPart2Groups().filter(group=>items.some(item=>item.group===group.name));$('#bollGroups').innerHTML=groups.map(group=>{const list=items.filter(item=>item.group===group.name),levels=bollLevels(list[0]),collapsed=bollCollapsed.has(group.name);
+    const heads=[...levels.sell.map(y=>`<th class="th-sell">${y}%</th>`),...levels.buy.map((y,i)=>`<th class="th-buy${i===0?' split-buy':''}">${y}%</th>`)].join('');
+    const widths=[9.5,7.5,6.5,20.5,...levels.sell.map(()=>7),...levels.buy.map(()=>7)];
+    return `<section class="boll-group${collapsed?' collapsed':''}" data-boll-group="${escapeHtml(group.name)}">
+      <button type="button" class="boll-group-head" aria-expanded="${!collapsed}"><span>${collapsed?'▸':'▾'} ${escapeHtml(group.name)} <span class="badge">${list.length}</span></span>
+      <span class="badge threshold-badge">${group.hydropower?'水电阈值：买 ≥4% · 卖 ≤3%':'普通阈值：买 ≥5% · 卖 ≤4%'}</span></button>
+      <div class="boll-table-wrap"${collapsed?' hidden':''}><table class="boll-table${Math.max(bollSettings.buyCount,bollSettings.sellCount)>=6?' boll-wide':''}"><colgroup>${widths.map(w=>`<col width="${w}%">`).join('')}</colgroup>
+      <thead><tr><th class="left">股票</th><th>现价 / 股息率</th><th>每股分红</th><th>周BOLL 位置（下 / 中 / 上）</th>${heads}</tr></thead>
+      <tbody>${list.map(bollRow).join('')}</tbody></table></div></section>`;}).join('')||'<p class="muted empty">当前筛选没有匹配标的。</p>';document.querySelectorAll('.boll-dot[data-left]').forEach(dot=>{dot.style.left=dot.dataset.left+'%';});document.querySelectorAll('.boll-group-head').forEach(button=>button.onclick=()=>{const name=button.parentElement.dataset.bollGroup;bollCollapsed.has(name)?bollCollapsed.delete(name):bollCollapsed.add(name);renderBollGrid();});}
 function fillBollSettings(){$('#bollBuyStep').value=String(bollSettings.buyStep);$('#bollBuyCount').value=String(bollSettings.buyCount);$('#bollSellStep').value=String(bollSettings.sellStep);$('#bollSellCount').value=String(bollSettings.sellCount);$('#bollLowDev').value=bollSettings.lowDev;$('#bollHighDev').value=bollSettings.highDev;$('#bollYieldDev').value=bollSettings.yieldDev;}
 function fillBollManage(){const groups=normalizedPart2Groups();$('#bollGroupSelect').innerHTML=groups.map(g=>`<option>${escapeHtml(g.name)}</option>`).join('');$('#bollStockOptions').innerHTML=catalog.slice(0,5875).map(s=>`<option value="${s.code} ${escapeHtml(s.name)}"></option>`).join('');$('#bollManageList').innerHTML=groups.map(g=>`<div><b>${escapeHtml(g.name)}</b><span>${(g.codes||[]).length}个标的${g.hydropower?' · 水电阈值':''}</span></div>`).join('');}
 function openBollManage(){fillBollManage();$('#bollManageDialog').showModal();}
@@ -610,9 +643,20 @@ function clearPersonalData(){personalOperationGeneration+=1;for(const id of ['lo
 function personalRpcForPage(pageId){return {holdings:'personal_get_part1',positions:'personal_get_part2',grid:'personal_get_part4_v4',calendar:'personal_get_part4_v4',news:'personal_get_part5',strategy:'personal_get_part6'}[pageId]||'';}
 function personalCount(value){const number=Number(value);return Number.isFinite(number)&&number>=0?Math.floor(number):0;}
 function privateHistoryStatusHtml(pageId,label){if(!authSession)return `<div class="private-history-gate signed-out"><b>${escapeHtml(label)}已迁入私有空间</b><p>公开链接不会显示个人历史。请点击右上角“登录查看私有历史”，使用你的用户名和密码登录后自动读取。</p></div>`;if(personalLoadedParts.has(pageId))return '';if(personalPartLoads.has(pageId))return `<div class="private-history-gate loading"><b>正在读取${escapeHtml(label)}</b><p>数据仅从当前登录账号的 Supabase 私有 RPC 返回，请稍候。</p></div>`;if(personalPartErrors.has(pageId))return `<div class="private-history-gate error"><b>${escapeHtml(label)}暂未读取成功</b><p>登录会话仍保持；请再次点击本栏目重试。公开页面不会回退到旧 GitHub JSON。</p></div>`;if(personalMigrationState&&personalCount(personalMigrationState.source_files)===0)return `<div class="private-history-gate empty"><b>当前账号没有已迁入的历史数据</b><p>请确认使用的是已绑定历史内容的用户名登录。</p></div>`;return '';}
-function renderPrivateHistoryStrip(){const box=$('#privateHistoryStrip');if(!box)return;if(!authSession){box.dataset.state='signed-out';box.innerHTML='<b>历史信息已私有化</b><span>公开访问不会展示原 Part 1—6 内容；请点击右上角“登录查看私有历史”。</span>';return;}const state=personalMigrationState;if(!state){box.dataset.state='unavailable';box.innerHTML='<b>私有历史状态暂未读取</b><span>进入 Part 1—6 会单独重试相应私有读取。</span>';return;}const sourceFiles=personalCount(state.source_files);if(!sourceFiles){box.dataset.state='empty';box.innerHTML='<b>当前账号没有迁入历史</b><span>请确认当前登录用户名是否为已绑定旧数据的账号。</span>';return;}const marketText=state.market_stock_count?` · 导入时行情 ${personalCount(state.market_stock_count)}只 · 导入时日历 ${personalCount(state.calendar_event_count)}条`:'';box.dataset.state='ready';box.innerHTML=`<b>历史已迁入当前账号</b><span>自选 ${personalCount(state.watchlist_count)} 只${marketText} · 公告 ${personalCount(state.news_count)} 条 · 操作 ${personalCount(state.trade_count)} 笔 · 反馈 ${personalCount(state.feedback_count)} 条 · 建议 ${personalCount(state.recommendation_count)} 条；点击 Part 1—6 按需查看。</span>`;}
+function syncPrivateStripVisibility(){
+  const page=document.querySelector('.page.active')?.id;
+  const ready=!!authSession?.user?.id && personalCount(personalMigrationState?.source_files)>0 &&
+    !privateLoadInFlight && !refreshHealthReadFailed && !personalPartLoads.size && !personalPartErrors.size &&
+    marketLoaded && personalLoadedParts.has('holdings') && (!personalRpcForPage(page)||personalLoadedParts.has(page));
+  for(const strip of document.querySelectorAll('#authStrip,#privateHistoryStrip')){
+    strip.hidden=ready;
+    // The strips have author-level display:flex; hidden alone does not override it.
+    strip.style.display=ready?'none':'';
+  }
+}
+function renderPrivateHistoryStrip(){syncPrivateStripVisibility();const box=$('#privateHistoryStrip');if(!box)return;if(!authSession){box.dataset.state='signed-out';box.innerHTML='<b>历史信息已私有化</b><span>公开访问不会展示原 Part 1—6 内容；请点击右上角“登录查看私有历史”。</span>';return;}const state=personalMigrationState;if(!state){box.dataset.state='unavailable';box.innerHTML='<b>私有历史状态暂未读取</b><span>进入 Part 1—6 会单独重试相应私有读取。</span>';return;}const sourceFiles=personalCount(state.source_files);if(!sourceFiles){box.dataset.state='empty';box.innerHTML='<b>当前账号没有迁入历史</b><span>请确认当前登录用户名是否为已绑定旧数据的账号。</span>';return;}const marketText=state.market_stock_count?` · 导入时行情 ${personalCount(state.market_stock_count)}只 · 导入时日历 ${personalCount(state.calendar_event_count)}条`:'';box.dataset.state='ready';box.innerHTML=`<b>历史已迁入当前账号</b><span>自选 ${personalCount(state.watchlist_count)} 只${marketText} · 公告 ${personalCount(state.news_count)} 条 · 操作 ${personalCount(state.trade_count)} 笔 · 反馈 ${personalCount(state.feedback_count)} 条 · 建议 ${personalCount(state.recommendation_count)} 条；点击 Part 1—6 按需查看。</span>`;}
 function applyPersonalPart(pageId,data){if(pageId==='holdings'){const delta=watchlistChanges(),keepDraft=watchlistDraft!==null&&(delta.added.length||delta.removed.length||watchlistUncertain);trackedStocks=Array.isArray(data?.watchlist)?data.watchlist.filter(item=>/^\d{6}$/.test(String(item?.code||''))).map(item=>({...item,code:String(item.code),name:String(item.name||item.code)})):[];if(personalMigrationState)personalMigrationState={...personalMigrationState,watchlist_count:trackedStocks.length};renderPrivateHistoryStrip();if(!keepDraft&&!watchlistOperation)resetWatchlistDraft();}else if(pageId==='positions'){part2Config=data&&typeof data==='object'?data:{version:1,groups:[],extraStocks:[]};}else if(pageId==='grid'||pageId==='calendar'){market=data&&typeof data==='object'?data:{stocks:[],events:[]};marketLoaded=true;}else if(pageId==='news'){newsMemory=data&&typeof data==='object'?data:{items:[],updatedAt:null,lastScanAt:null};}else if(pageId==='strategy'){tradeRecords=Array.isArray(data?.trades?.records)?data.trades.records:[];strategyFeedback=Array.isArray(data?.feedback?.records)?data.feedback.records:[];strategyRecommendations=Array.isArray(data?.recommendations?.records)?data.recommendations.records:[];strategyRecommendationMeta=data?.recommendations&&typeof data.recommendations==='object'?data.recommendations:{};strategyDataTimes={trades:data?.trades?.updatedAt,feedback:data?.feedback?.updatedAt};strategyProfile=data?.profile&&typeof data.profile==='object'?data.profile:strategyProfile;strategyAnalysis=data?.analysis&&typeof data.analysis==='object'?data.analysis:strategyAnalysis;focusedStudy=data?.focused_study&&typeof data.focused_study==='object'?data.focused_study:null;focusedStudyNew=data?.focused_study_new&&typeof data.focused_study_new==='object'?data.focused_study_new:null;strategyApiHealth=data?.api_health&&typeof data.api_health==='object'?data.api_health:{status:'unknown',reason:'私有健康记录为空'};}}
-async function loadPersonalMarket(force=false){if(!authSession||!supabaseClient)return false;if(marketLoaded&&!force){personalLoadedParts.add('market');return true;}if(personalPartLoads.has('market')){await personalPartLoads.get('market');return marketLoaded;}const sessionAtStart=authSession;personalPartErrors.delete('market');const request=(async()=>{try{const data=await supabaseRpc('personal_get_part4_v4');if(authSession!==sessionAtStart)return;applyPersonalPart('calendar',data);marketLoaded=true;personalPartErrors.delete('market');}catch(error){if(authSession===sessionAtStart){marketLoaded=false;personalPartErrors.set('market','private_read_failed');}}finally{personalPartLoads.delete('market');}if(authSession===sessionAtStart)render();})();personalPartLoads.set('market',request);await request;return marketLoaded;}
+async function loadPersonalMarket(force=false){if(!authSession||!supabaseClient)return false;if(marketLoaded&&!force){personalLoadedParts.add('market');return true;}if(personalPartLoads.has('market')){await personalPartLoads.get('market');return marketLoaded;}const sessionAtStart=authSession;personalPartErrors.delete('market');const request=(async()=>{try{const data=await supabaseRpc('personal_get_part4_v4');if(authSession!==sessionAtStart)return;applyPersonalPart('calendar',data);marketLoaded=true;personalPartErrors.delete('market');}catch(error){if(authSession===sessionAtStart){marketLoaded=false;personalPartErrors.set('market','private_read_failed');}}finally{personalPartLoads.delete('market');}if(authSession===sessionAtStart)render();})();personalPartLoads.set('market',request);syncPrivateStripVisibility();await request;return marketLoaded;}
 async function loadPersonalPart(pageId,force=false){if(pageId==='holdings'&&watchlistOperation)return;const rpc=personalRpcForPage(pageId);if(!rpc||!authSession||!supabaseClient)return;if(pageId!=='holdings'&&['positions','grid','calendar','news','strategy'].includes(pageId)&&!personalLoadedParts.has('holdings'))await loadPersonalPart('holdings');if(personalLoadedParts.has(pageId)&&!force)return;if(personalPartLoads.has(pageId))return personalPartLoads.get(pageId);const sessionAtStart=authSession;personalPartErrors.delete(pageId);const request=(async()=>{try{let data;if(pageId==='holdings'){data=await supabaseRpc('personal_get_part1');if(authSession!==sessionAtStart)return;applyPersonalPart(pageId,data);personalLoadedParts.add(pageId);await loadPersonalMarket(force);}else if(pageId==='grid'||pageId==='calendar'){if(!await loadPersonalMarket(force))throw new Error('private_market_read_failed');personalLoadedParts.add(pageId);}else{data=await supabaseRpc(rpc);if(authSession!==sessionAtStart)return;applyPersonalPart(pageId,data);personalLoadedParts.add(pageId);if(['positions','strategy'].includes(pageId)&&!await loadPersonalMarket(force))throw new Error('private_market_read_failed');}personalPartErrors.delete(pageId);}catch(error){if(authSession===sessionAtStart){personalLoadedParts.delete(pageId);personalPartErrors.set(pageId,'private_read_failed');}}finally{if(personalPartLoads.get(pageId)===request)personalPartLoads.delete(pageId);}if(authSession===sessionAtStart)render();})();personalPartLoads.set(pageId,request);render();return request;}
 
 function openLogin(){$('#loginError').textContent='';if(!$('#loginDialog').open)$('#loginDialog').showModal();}
@@ -626,13 +670,14 @@ function loadPrivateDashboard(){
   if(privateLoadInFlight)return privateLoadInFlight;
   const sessionAtStart=authSession;
   const flight=loadPrivateDashboardOnce(sessionAtStart).finally(()=>{
-    if(privateLoadInFlight===flight)privateLoadInFlight=null;
+    if(privateLoadInFlight===flight){privateLoadInFlight=null;if(authSession===sessionAtStart)updateAuthUI();}
     // A replaced session invalidates old results, but must not lose its read.
     if(authSession&&authSession!==sessionAtStart)setTimeout(()=>{
       if(authSession)void loadPrivateDashboard();
     },0);
   });
   privateLoadInFlight=flight;
+  updateAuthUI();
   return flight;
 }
 async function loadPrivateDashboardOnce(sessionAtStart){

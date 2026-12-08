@@ -22,3 +22,21 @@ for(const replacement of [false,true])test(`auth callback clears all private dia
  assert.ok(!d.body.textContent.includes('SYNTH_A_PRIVATE'),'no former-owner text in any DOM, including hidden selectors');
  assert.equal(run('trackedStocks.length'),0);
 });
+
+test('private strips follow authenticated reads; logout remains keyboard accessible',async t=>{
+ const dom=new JSDOM(fs.readFileSync(path.join(ROOT,'index.html'),'utf8'),{url:'https://synthetic.invalid',runScripts:'outside-only'});
+ t.after(()=>dom.window.close());const w=dom.window,d=w.document,run=s=>vm.runInContext(s,dom.getInternalVMContext());
+ const css=d.createElement('style');css.textContent=fs.readFileSync(path.join(ROOT,'assets/app.css'),'utf8');d.head.append(css);
+ w.fetch=async()=>({ok:true,json:async()=>[]});await run(fs.readFileSync(path.join(ROOT,'assets/app.js'),'utf8'));
+ const check=(hidden,stage)=>{for(const id of ['authStrip','privateHistoryStrip'])assert.equal(w.getComputedStyle(d.getElementById(id)).display==='none',hidden,`${stage}: ${id}`);};
+ check(false,'signed out');run("authSession={user:{id:'A'}};supabaseClient={};updateAuthUI()");check(false,'unknown');
+ run("personalMigrationState={source_files:0};updateAuthUI()");check(false,'empty');
+ run("personalMigrationState={source_files:1};updateAuthUI()");check(false,'initial read pending');
+ run("supabaseRpc=async name=>name==='personal_get_migration_state'?{source_files:1}:{stocks:[],events:[]}");
+ await run('loadPrivateDashboard()');check(true,'ready');
+ const logout=d.getElementById('loginButton');assert.equal(logout.textContent,'退出登录');logout.focus();assert.equal(d.activeElement,logout);assert.equal(logout.closest('[hidden]'),null);
+ let rejectRead;w.pending=new Promise((_,reject)=>{rejectRead=reject;});run('supabaseRpc=()=>window.pending');
+ const refresh=run('loadPersonalMarket(true)');check(false,'refreshing');rejectRead(new Error('synthetic refusal'));await refresh;check(false,'read error');
+ run('supabaseRpc=async()=>({stocks:[],events:[]})');await run('loadPersonalMarket(true)');check(true,'recovered');
+ run('supabaseClient=null');await logout.onclick();check(false,'signed out again');
+});

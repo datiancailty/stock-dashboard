@@ -27,17 +27,24 @@ async function app(t) {
   t.after(()=>w.close());
   return {w,run,calls,document:w.document};
 }
-test('BOLL shows numeric dividend and widens only six through eight rendered levels',async t=>{
+test('Part2 renders the preview columns with watchlist data and working controls',async t=>{
   const {run,document}=await app(t);
-  for(const [sell,buy,wide] of [[2,3,false],[4,4,false],[5,5,false],[3,6,true],[8,8,true]]){
-    run(`bollSettings.sellCount=${sell};bollSettings.buyCount=${buy};renderBollGrid();`);
-    const table=document.querySelector('#bollGroups table');
-    assert.equal(table.classList.contains('boll-wide'),wide);
-    assert.equal(table.rows[0].cells[7].textContent,'每股分红(元)');
-    const row=[...table.rows].find(r=>r.textContent.includes('600000'));
-    assert.equal(row.cells[7].textContent,'1.000');
-    assert.doesNotMatch(row.outerHTML,/2026-09-10|指标数据|source-pill/);
-  }
+  run('renderBollGrid()');
+  const table=document.querySelector('#bollGroups .boll-table');
+  assert.deepEqual([...table.rows[0].cells].map(c=>c.textContent),['股票','现价 / 股息率','每股分红','周BOLL 位置（下 / 中 / 上）','2.5%','3%','3.5%','4%','5%','5.5%','6%','6.5%']);
+  const row=[...table.rows].find(r=>r.textContent.includes('600000'));
+  assert.equal(row.cells.length,12);
+  assert.equal(row.querySelector('.stock-name').textContent,'合成甲');
+  assert.equal(row.querySelector('.px-main').textContent,'¥10.00');
+  assert.equal(row.querySelector('.px-yield').textContent,'10.00%');
+  assert.equal(row.querySelector('.dps-val').textContent,'1.000');
+  assert.equal(row.querySelector('.boll-vis .boll-dot').style.left,'50%');
+  assert.equal(row.querySelector('.boll-nums .n-high b').textContent,'12.00');
+  assert.equal(row.querySelector('.split-buy .t-box.buy-hit strong').textContent,'¥20.00');
+  document.querySelector('[data-boll-filter="★ 持仓"]').click();
+  assert.equal(document.querySelectorAll('#bollGroups tbody tr').length,1);
+  document.querySelector('.boll-group-head').click();
+  assert.ok(document.querySelector('.boll-group.collapsed'));
 });
 
 test('Part3 shows compact selected components with one latest basis timestamp',async t=>{

@@ -23,7 +23,7 @@ const rows=Array.from({length:8},(_,i)=>({code:String(600000+i),name:'合成标�
 const catalog=[...rows.map(x=>({...x,market:'SH'})),{code:'600008',name:'合成追加',market:'SH',initials:'hczj'}];
 function installSyntheticClient(rows){
   const dates='2026-09-10';
-  const snapshot={stocks:rows.map((x,i)=>({code:x.code,name:x.name,price:10+i,quoteAsOf:dates,weeklyBoll:{asOf:dates,lower:8+i,middle:10+i,upper:12+i},positions:{asOf:dates},forwardBasis:{status:'missing',amount:null},confirmedBasis:{status:'ready',amount:1,windowStart:'2025-09-10',windowEnd:dates}})),events:[],updatedAt:dates+'T18:00:00+08:00'};
+  const snapshot={stocks:rows.map((x,i)=>({code:x.code,name:x.name,price:10+i,quoteAsOf:dates,weeklyBoll:{asOf:dates,lower:7+i,middle:9.5+i,upper:11+i},positions:{asOf:dates},forwardBasis:{status:'missing',amount:null},confirmedBasis:{status:'ready',amount:1,windowStart:'2025-09-10',windowEnd:dates}})),events:[],updatedAt:dates+'T18:00:00+08:00'};
  let saved=structuredClone(rows), callback;
  const session={user:{id:'synthetic-only'}};
  window.supabase={createClient:()=>({auth:{
@@ -59,6 +59,69 @@ async function desktopLayout(page,label){
  verify(`${label}: visible tables fit wrappers and controls fit viewport`,!issues.length,issues);
 }
 const strategyIds=`exportTradesCsv importTradesCsv tradeCsvFile refreshStrategy showTradeRecord strategyPrivateStatus strategyApiHealth strategyFreshness profileAuditStatus externalRules behaviorEvidence nonExecutableSuggestions evolutionStatus evolutionHeadline evolutionOverall evolutionThoughts evolutionEvidence evolvedRules nextObservations focusedStudyMeta focusedStudyGrid evolutionDisclaimer strategyStage strategyProgress strategyStats strategyPerformance learnedRules briefCommandTitle briefCommandBadge briefCommandReason briefCommandFacts briefFeedbackActions briefFeedbackStatus strategyAdvice tradeRecordCount tradeHistoryBody`.split(' ');
+async function stripState(page,state,visible){
+ const history=page.locator('#privateHistoryStrip');
+ const actual={state:await history.getAttribute('data-state'),auth:await page.locator('#authStrip').isVisible(),history:await history.isVisible()};
+ verify(`auth/history strips: ${state}`,actual.state===state&&actual.auth===visible&&actual.history===visible,actual);
+}
+
+async function part2Checks(page){
+ const table=page.locator('#positions .boll-table').filter({hasText:'600000'});
+ const headers=(await table.locator('th').allInnerTexts()).map(t=>t.replace(/\s/g,''));
+ const rates=[2.5,3,3.5,4,5,5.5,6,6.5];
+ const expected=['股票','现价/股息率','每股分红','周BOLL位置（下/中/上）',...rates.map(r=>`${r}%`)];
+ verify('Part2: exact default columns in preview order',JSON.stringify(headers)===JSON.stringify(expected),headers);
+ const row=code=>page.locator('#positions tbody tr').filter({hasText:code});
+ const ready=row('600000'),missing=row('600008');
+ const cells=(await ready.locator('td').allInnerTexts()).map(t=>t.replace(/\s/g,''));
+ verify('Part2: stock, quote/yield and DPS occupy the first three cells',cells.length===12&&cells[0].includes('合成标的01')&&cells[0].includes('600000')&&cells[1]==='¥10.0010.00%'&&cells[2]==='1.000',cells.slice(0,4));
+ const targets=rates.map(rate=>`¥${(100/rate).toFixed(2)}${rate>=5?'已达':`需涨${((100/rate/10-1)*100).toFixed(1)}%`}`);
+ verify('Part2: each target price and status matches its rate',JSON.stringify(cells.slice(4))===JSON.stringify(targets),cells.slice(4));
+ const card=ready.locator('td').nth(3),pending=missing.locator('td').nth(3);
+ const text=(await card.innerText()).replace(/\s/g,'');
+ verify('Part2: ready BOLL card shows zone, distance and ordered band labels',text.includes('中上轨之间')&&text.includes('距中轨+5.26%')&&/7\.00下轨9\.50中轨11\.00上轨/.test(text),text);
+ const rail=card.locator('.boll-rail'),dot=card.locator('.boll-dot');
+ const bar=await rail.count()?await rail.boundingBox():null,mark=await dot.count()?await dot.boundingBox():null;
+ verify('Part2: visible ready rail and correctly placed price dot',bar&&mark&&bar.height>0&&bar.width>mark.width&&Math.abs(mark.x+mark.width/2-bar.x-bar.width*.75)<2,{bar,mark});
+ const labels=await card.locator('.boll-nums > span').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect()).map(r=>({left:r.left,right:r.right,height:r.height})));
+ verify('Part2: three visible, nonoverlapping rail labels in reading order',labels.length===3&&labels.every((r,i)=>r.height>0&&r.right>r.left&&(!i||labels[i-1].right<=r.left)),labels);
+ const pendingText=await pending.innerText();
+ verify('Part2: missing BOLL shows pending, no invented rail or labels',/待.*更新|待补|缺失/.test(pendingText)&&!/[\d%]|下轨|中轨|上轨/.test(pendingText)&&await pending.locator('.boll-vis,.boll-rail,.boll-dot,.boll-nums,svg').count()===0,pendingText);
+ // The preview is a local design artifact, not a runtime/CI dependency. Where
+ // available, compare rendered styles at the same viewport (never copy its rows).
+ if(fs.existsSync(path.join(ROOT,'ui-preview-part2.html'))){
+  const reference=await page.context().newPage();
+  try{
+   await reference.setViewportSize(page.viewportSize());
+   await reference.goto(new URL('/ui-preview-part2.html',page.url()).href);
+   const sample=root=>root.evaluate(el=>{
+    const specs={'.boll-group':['backgroundColor','borderRadius'],'.boll-group-head':['backgroundColor','padding'],'.boll-table':['tableLayout'],'.th-sell':['backgroundColor','color'],'.th-buy':['backgroundColor','color'],'.boll-rail':['height','backgroundImage'],'.boll-dot':['width','height'],'.buy-hit':['borderRadius','backgroundColor']};
+    return Object.fromEntries(Object.entries(specs).flatMap(([selector,props])=>{
+     const node=el.querySelector(selector);
+     return props.map(p=>[`${selector} ${p}`,node?getComputedStyle(node)[p]:null]);
+    }));
+   });
+   const ref=await sample(reference.locator('.page')),actual=await sample(page.locator('#positions'));
+   const gaps=Object.keys(ref).filter(k=>ref[k]!==actual[k]).map(k=>({property:k,preview:ref[k],actual:actual[k]}));
+   verify('1440px Part2: group card, headers, rail and target card match preview styles',!gaps.length,gaps);
+  }finally{await reference.close();}
+ }
+ // Switch supported counts in memory; do not persist settings. Test both sides independently.
+ for(const [buy,sell] of [[2,2],[4,4],[6,4],[4,8]]){
+  const modes=await page.evaluate(([buy,sell])=>{
+   const saved=bollSettings;
+   try{
+    bollSettings={...saved,buyCount:buy,sellCount:sell,sellStep:.25};renderBollGrid();
+    return [...document.querySelectorAll('#positions .boll-table')].map(t=>{
+     const w=t.parentElement;w.scrollLeft=w.scrollWidth;
+     return {columns:t.tHead.rows[0].cells.length,scroll:w.scrollLeft,overflow:getComputedStyle(w).overflowX,pageFits:document.documentElement.scrollWidth===document.documentElement.clientWidth};
+    });
+   }finally{bollSettings=saved;renderBollGrid();}
+  },[buy,sell]);
+  const wide=Math.max(buy,sell)>=6;
+  verify(`1440px Part2: buy ${buy}/sell ${sell} ${wide?'wrapper scroll only':'fits wrapper'}`,modes.length&&modes.every(m=>m.columns===4+buy+sell&&m.pageFits&&(wide?m.scroll>0&&['auto','scroll'].includes(m.overflow):m.scroll===0)),modes);
+ }
+}
 async function desktopChecks(page,tab){
  const visible=await page.locator('.page:visible').evaluateAll(es=>es.map(e=>e.id));
  verify(`${tab}: only selected page visible`,visible.length===1&&visible[0]===tab,visible);
@@ -73,11 +136,7 @@ async function desktopChecks(page,tab){
  const rowSelector={positions:'.boll-table tbody tr:visible',grid:'#gridBody tr:visible',strategy:'#tradeHistoryBody tr:has([data-delete-trade])'}[tab];
  if(rowSelector){const expected=tab==='strategy'?8:9;await page.waitForFunction(({sel,n})=>document.querySelectorAll(sel).length===n,{sel:rowSelector.replace(':visible',''),n:expected},{timeout:5000}).catch(()=>{});const n=await page.locator(rowSelector).count();verify(`${tab}: synthetic populated rows`,n===expected,n);}
  await desktopLayout(page,tab);
- if(tab==='positions'){
-  // Settings persistence is disabled. Exercise only the in-memory layout override.
-  const dense=await page.evaluate(()=>{const saved=bollSettings;try{bollSettings={...saved,buyCount:8,sellCount:8,sellStep:.25};renderBollGrid();const w=document.querySelector('.boll-table-wrap'),n=w.querySelector('thead tr').cells.length;w.scrollLeft=w.scrollWidth;return {columns:n,scroll:w.scrollLeft,overflow:getComputedStyle(w).overflowX,page:document.documentElement.scrollWidth,client:document.documentElement.clientWidth};}finally{bollSettings=saved;renderBollGrid();}});
-  verify('dense BOLL override scrolls inside wrapper, not page',dense.columns>=16&&dense.scroll>0&&['auto','scroll'].includes(dense.overflow)&&dense.page===dense.client,dense);
- }
+ if(tab==='positions')await part2Checks(page);
  if(tab==='strategy'){
   const missing=await page.evaluate(ids=>ids.filter(id=>document.querySelectorAll(`#${id}`).length!==1),strategyIds);verify('Part6 legacy IDs remain unique',!missing.length,missing);
   const anchors=['tradeHistoryBody','strategyAdvice','evolutionHeadline'];
@@ -120,6 +179,7 @@ async function main(){
  await page.goto(origin,{waitUntil:'networkidle'});
  const tabs=['holdings','positions','grid','calendar','news','strategy'];
  assert.deepEqual(await page.locator('.tab').evaluateAll(nodes=>nodes.map(n=>n.dataset.tab)),tabs);
+ await stripState(page,'signed-out',true);
  check('signed out starts without private reads',calls.length===0);
  check('ordinary route has no real-looking private rows',await page.locator('#watchlistBody tr').count()===0);
  await page.locator('[data-tab=holdings]').click();
@@ -131,6 +191,14 @@ async function main(){
  const reads=calls.filter(n=>n==='personal_get_part1').length;
  await page.reload({waitUntil:'networkidle'});
  await page.waitForFunction(()=>authSession&&trackedStocks.length===8);
+ const migration=await page.evaluate(()=>personalMigrationState);
+ try{
+  for(const [state,value] of [['unavailable',null],['empty',{source_files:0}]]){
+   await page.evaluate(v=>{personalMigrationState=v;updateAuthUI();},value);
+   await stripState(page,state,true);
+  }
+ }finally{await page.evaluate(v=>{personalMigrationState=v;updateAuthUI();},migration);}
+ await stripState(page,'ready',false);
  check('reload restores session and rereads holdings',calls.filter(n=>n==='personal_get_part1').length>reads);
  check('Part1 removes portfolio overview and cost form',await page.locator('#summaryCards,#addShares,#addCost').count()===0);
  check('real middle BOLL is ready',await page.locator('[data-watchlist-code="600000"]').innerText().then(t=>t.includes('BOLL已就绪')));

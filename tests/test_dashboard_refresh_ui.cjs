@@ -172,8 +172,8 @@ test('Part2 missing basis row renders dash without crashing',()=>{
  const c=context(['forwardGridDividend','forwardGridSource','bollYield','bollRow'],{bollLevels:()=>({sell:[],buy:[]}),bollTrack:()=>'',bollVisual:()=>'',escapeHtml:String,money:n=>Number(n).toFixed(2)});
  const html=c.bollRow({code:'600000',name:'合成甲',price:10,weeklyBoll:{asOf:'2026-08-28'},forwardBasis:{status:'missing',amount:null}});
  assert.doesNotMatch(html,/指标数据|2026-08-28|source-pill/);
- assert.match(html,/<td><strong>—<\/strong><\/td><\/tr>/);
- assert.match(html,/boll-yield"><strong>—<\/strong>/);
+ assert.match(html,/<td class="num dps-val">—<\/td>/);
+ assert.match(html,/<span class="px-yield">—<\/span>/);
 });
 test('Part5 missing estimates are not numeric zero',()=>{
  const c=context(['newsDividendAmount']);

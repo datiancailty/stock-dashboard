@@ -178,3 +178,76 @@ button:not(:disabled):hover { filter:brightness(.97) }:focus-visible { outline:2
 .strategy-subpanel[hidden] { display:none }.strategy-subpanel,.strategy-workspace>*,.strategy-side,.strategy-panel,.strategy-head>div { min-width:0; max-width:100% }.strategy-workspace { display:grid; grid-template-columns:minmax(0,1.75fr) minmax(300px,.85fr); gap:14px; align-items:start }.strategy-workspace>.strategy-panel,.strategy-workspace>.strategy-side { grid-column:auto }.strategy-side { display:grid; gap:10px }.strategy-panel { overflow-wrap:anywhere }.strategy-head { flex-wrap:wrap }.strategy-head>strong { white-space:normal }.strategy-table { min-width:760px }.strategy-subpanel .strategy-panel { padding:12px 14px; border-radius:14px }.strategy-advice-grid { grid-template-columns:repeat(3,minmax(0,1fr)) }.strategy-subpanel .strategy-panel+.strategy-panel { margin-top:10px }
 @media(max-width:1000px){.tabs,.refresh-stages{grid-template-columns:repeat(3,minmax(0,1fr))}.strategy-workspace{grid-template-columns:minmax(0,1fr)}.strategy-advice-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){.shell{padding:10px 10px 32px}.page{padding:12px}.topbar,.page-head{align-items:flex-start;flex-direction:row}.top-actions{justify-content:flex-start}.tabs,.refresh-stages{grid-template-columns:repeat(2,minmax(0,1fr))}.tab{justify-content:flex-start;padding:6px}.tab strong{font-size:14px}.calendar-layout,.strategy-advice-grid{grid-template-columns:minmax(0,1fr)}.calendar .day{height:44px}.page aside{min-width:0}.focused-study-row{grid-template-columns:minmax(0,1fr)}.focused-study-metrics span,.focused-variant-row>*{white-space:normal}.strategy-subtabs button{padding:6px 9px}.strategy-freshness{grid-template-columns:minmax(0,1fr)}.refresh-stage{overflow-wrap:anywhere}}
+
+/* Part 2: keep the preview independent of shared table and control styles. */
+#positions { --bg: #f5f2ed; --card: #ffffff; --soft: #f8f5f0; --soft-2: #efeae2; --text: #1f1b18; --text-2: #524941; --muted: #82786e; --line: #e8e0d6; --accent: #d46522; --accent-soft: #fff1e5; --green: #16794c; --green-soft: #e6f6ee; --red: #d13834; --red-soft: #fdeceb; --shadow: 0 8px 24px rgba(45, 32, 20, .05); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Inter, sans-serif; }
+#positions .num { font-variant-numeric: tabular-nums; }
+#positions :is(.btn,.ghost) { border: 1px solid var(--line); background: #fff; color: var(--text-2); border-radius: 10px; padding: 7px 14px; font-size: 14px; font-weight: 600; cursor: pointer; }
+#positions :is(.btn,.ghost):hover { background: var(--soft-2); }
+#positions { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px; box-shadow: var(--shadow); }
+#positions .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+#positions .page-head h2 { margin: 0; font-size: 20px; font-weight: 800; }
+#positions :is(.page-sub,.page-head p) { color: var(--muted); font-size: 13.5px; margin-top: 3px; }
+#positions :is(.chips,.boll-chips) { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 10px; }
+#positions :is(.chip,.boll-sort) { border: 1px solid var(--line); background: #fff; color: var(--text-2); border-radius: 999px; padding: 5px 13px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+#positions :is(.chip,.boll-sort).active { background: #232730; border-color: #232730; color: #fff; }
+#positions :is(.sort-bar,.boll-sortbar) { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+#positions :is(.sort-bar,.boll-sortbar) span { color: var(--muted); font-size: 13.5px; }
+#positions .boll-group { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #fff; }
+#positions .boll-group-head { display: flex; align-items: center; justify-content: space-between; padding: 11px 16px; background: var(--soft); border-bottom: 1px solid var(--line); font-size: 15.5px; font-weight: 800; }
+#positions .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 700; background: var(--soft-2); color: var(--text-2); margin-left: 8px; }
+#positions .boll-table-wrap { overflow-x: auto; }
+#positions .boll-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+#positions .boll-table th, #positions .boll-table td { padding: 12px 6px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: middle; }
+#positions .boll-table tbody tr:last-child td { border-bottom: 0; }
+#positions .boll-table tbody tr:hover { background: #fcfaf7; }
+#positions .boll-table th { background: #faf8f4; font-size: 13px; font-weight: 700; color: var(--text-2); white-space: nowrap; }
+#positions .boll-table th.left, #positions .boll-table td.left { text-align: left; padding-left: 16px; }
+#positions .th-sell { background: var(--green-soft) !important; color: var(--green) !important; }
+#positions .th-buy { background: var(--accent-soft) !important; color: var(--accent) !important; }
+#positions .split-buy { border-left: 2px solid #f0d2bc; }
+#positions .stock-name { display: block; font-size: 15.5px; font-weight: 800; color: var(--text); }
+#positions .stock-code { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+#positions .px-main { display: block; font-size: 15.5px; font-weight: 800; color: var(--text); }
+#positions .px-yield { display: block; font-size: 14px; font-weight: 800; color: var(--accent); margin-top: 2px; }
+#positions .dps-val { font-size: 15px; font-weight: 800; color: var(--text); }
+#positions .boll-vis { padding: 0 10px; text-align: left; }
+#positions .boll-vis-top { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; margin-bottom: 6px; }
+#positions .boll-zone { color: var(--text-2); font-weight: 700; }
+#positions .boll-diff { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; }
+#positions .boll-diff.high { background: var(--red-soft); color: var(--red); }
+#positions .boll-diff.low { background: var(--green-soft); color: var(--green); }
+#positions .boll-rail { position: relative; height: 8px; border-radius: 999px; background: linear-gradient(90deg, #b8ebd0 0%, #e7e2da 50%, #f6c4c2 100%); margin: 6px 0; }
+#positions .boll-rail-mid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background: #9aa3af; transform: translateX(-50%); }
+#positions .boll-dot { position: absolute; top: 50%; transform: translate(-50%, -50%); width: 13px; height: 13px; border-radius: 50%; background: #fff; border: 3px solid var(--red); box-shadow: 0 1px 4px rgba(0,0,0,.22); }
+#positions .boll-dot.low { border-color: var(--green); }
+#positions .boll-nums { display: flex; justify-content: space-between; font-size: 12.5px; margin-top: 4px; }
+#positions .boll-nums span { display: flex; flex-direction: column; align-items: center; line-height: 1.25; }
+#positions .boll-nums b { font-weight: 700; }
+#positions .boll-nums small { font-size: 11px; color: var(--muted); }
+#positions .boll-nums .n-low b { color: var(--green); }
+#positions .boll-nums .n-mid b { color: var(--text-2); }
+#positions .boll-nums .n-high b { color: var(--red); }
+#positions .t-box { border-radius: 9px; padding: 7px 4px; margin: 0 2px; line-height: 1.3; }
+#positions .t-box strong { display: block; font-size: 14.5px; font-weight: 800; color: var(--text); }
+#positions .t-box small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; font-weight: 600; }
+#positions .t-box.sell-hit { background: #ccefd9; border: 1px solid #9fdcb8; }
+#positions .t-box.sell-hit strong, #positions .t-box.sell-hit small { color: #0e623c; font-weight: 800; }
+#positions .t-box.buy-hit { background: #ffe5ce; border: 1px solid #f4c39b; }
+#positions .t-box.buy-hit strong, #positions .t-box.buy-hit small { color: #9c3b0a; font-weight: 800; }
+#positions { color:var(--text); font-size:15px; line-height:1.45 }
+#positions .page-head { padding:0; border:0 }
+#positions :is(.boll-chips,.boll-sortbar) { margin-top:0 }
+#positions .boll-collapse-all { margin-left:auto; padding:5px 12px; font-size:13.5px }
+#positions .boll-group { margin:0; box-shadow:none }
+#positions .boll-group + .boll-group { margin-top:14px }
+#positions .boll-group-head { color:var(--text); gap:0; text-align:start }
+#positions .boll-group.collapsed .boll-group-head > span { transform:none }
+#positions .boll-table :is(th,td) { height:auto; position:static; overflow-wrap:normal }
+#positions .boll-table td { font-size:inherit; background:transparent }
+#positions .boll-table td.dps-val { font-size:15px }
+#positions .boll-table th:first-child { background:#faf8f4 }
+#positions .boll-table { min-width:980px; font-variant-numeric:normal }
+/* A side with six or more levels needs its own horizontal scroll area. */
+#positions .boll-table.boll-wide { min-width:1540px }
+#positions .threshold-badge { background:var(--accent-soft); color:var(--accent) }

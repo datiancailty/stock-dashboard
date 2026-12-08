@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-import update_news as legacy
+EXPECTED_NEWS_ID = '22cd122fddbf77f0ad15'
 
 NOW = datetime(2026, 9, 9, 18, 0, tzinfo=ZoneInfo('Asia/Shanghai'))
 STOCKS = [{'code': '600036', 'name': '招商银行'}, {'code': '600000', 'name': '浦发银行'}]
@@ -55,13 +55,14 @@ class NewsTests(unittest.TestCase):
         rows = m.map_items([RAW, RAW], STOCKS, [], NOW)
         self.assertEqual(len(rows), 1)
         row = rows[0]
-        self.assertEqual(row['id'], legacy.item_id(STOCKS[0], RAW))
-        self.assertEqual(row['title'], legacy.clean_text(RAW['title']))
+        self.assertEqual(row['id'], EXPECTED_NEWS_ID)
+        self.assertEqual(row['title'], '招商银行利润分配预案')
         self.assertEqual(row['publishedAt'], RAW['date'])
         self.assertEqual(row['type'], 'NEWS')
         self.assertEqual(row['sourceClass'], 'news_search')
         self.assertFalse(row['officialVerified'])
-        for k, value in legacy.extract_estimate(legacy.clean_text(RAW['content']), legacy.clean_text(RAW['title'])).items():
+        for k, value in {'estimatedDividendPerShare': 0.2, 'calculation': '公告直接披露：每10股派发现金红利人民币2元，2 ÷ 10 = 0.2元/股',
+                         'confidence': '高', 'status': '正式预案', 'inputs': {'directPerShare': 0.2}}.items():
             self.assertEqual(row[k], value)
         self.assertEqual(m.map_items([RAW], STOCKS, rows, NOW), [])
         notice = dict(RAW, informationType='公告', jumpUrl='https://example.test/other')
@@ -114,8 +115,7 @@ class NewsTests(unittest.TestCase):
             return [RAW] if stocks[0]['code'] == '600036' else []
         with patch.object(m.part4, 'load_private_session', return_value=(object(), {}, 'fake')), \
              patch.object(m.part4, 'private_rpc', side_effect=rpc), \
-             patch.object(m.part4, 'part4_writer_secret', return_value='x' * 48) as secret, \
-             patch.object(legacy, 'main', side_effect=AssertionError('public main forbidden')):
+             patch.object(m.part4, 'part4_writer_secret', return_value='x' * 48) as secret:
             summary = m.sync(query_fn=query, clock=lambda: NOW)
             self.assertFalse(summary['published'])
             self.assertTrue(summary['coverageComplete'])
@@ -134,7 +134,7 @@ class NewsTests(unittest.TestCase):
             self.assertEqual(body['p_watchlist'], STOCKS)
             self.assertEqual(body['p_watchlist_snapshot'], source_stocks)
             self.assertEqual(body['p_scan_started_at'], NOW.isoformat(timespec='seconds'))
-            self.assertEqual(body['p_items'][0]['id'], legacy.item_id(STOCKS[0], RAW))
+            self.assertEqual(body['p_items'][0]['id'], EXPECTED_NEWS_ID)
             self.assertNotIn('owner_user_id', body)
             calls = 0
             def failing(stocks, since):
@@ -165,7 +165,7 @@ class NewsTests(unittest.TestCase):
         payload = {'status': 0, 'data': {'data': {'llmSearchResponse': {'data': []}}}}
         with patch.dict(m.os.environ, {'MX_APIKEY': 'fake-test-only'}), patch.object(m.requests, 'post', return_value=Response()) as post:
             self.assertEqual(m.query_news(STOCKS, '2025-01-01'), [])
-            self.assertEqual(post.call_args.args[0], legacy.API)
+            self.assertEqual(post.call_args.args[0], 'https://mkapi2.dfcfs.com/finskillshub/api/claw/news-search')
             self.assertIn('招商银行、浦发银行自2025-01-01以来', post.call_args.kwargs['json']['query'])
 
     def test_cli_is_opt_in_and_never_prints_private_exception(self):

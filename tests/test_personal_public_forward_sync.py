@@ -184,28 +184,6 @@ class SyncTests(unittest.TestCase):
    with self.subTest(category=category),self.assertRaisesRegex((SyncError,ValueError),category):
     offline_collect(self.mod,contents=fetch)
    self.assertEqual(len(calls),1)
- def test_dry_run_never_obtains_writer_and_publish_exactly_reads_back(self):
-  calls=[];written=[]
-  def rpc(w,c,t,name,body):
-   calls.append(name)
-   if name=='personal_sync_forward_basis':written.extend(body['p_records']);return {'stored':1}
-   if name=='personal_get_part4_v2':return {'stocks':[{'code':r['code'],'forwardBasis':{k:v for k,v in r.items() if k!='code'}} for r in written]}
-   raise AssertionError(name)
-  secret=Mock(return_value='synthetic-capability')
-  bridge=SimpleNamespace(load_private_session=lambda:(None,{},'synthetic-token'),private_watchlist=lambda *a:[SimpleNamespace(**s) for s in STOCKS],private_rpc=rpc,part4_writer_secret=secret)
-  collector=Mock(return_value=([row()],[report('公司计划不派发现金红利，不送红股，不以公积金转增股本。')],{'source':'eastmoney_public','coverageComplete':True}))
-  dry=self.mod.run(bridge,publish=False,now=datetime.fromisoformat(ASOF),collect_fn=collector)
-  self.assertFalse(dry['published']);secret.assert_not_called();self.assertEqual(calls,[])
-  done=self.mod.run(bridge,publish=True,now=datetime.fromisoformat(ASOF),collect_fn=collector)
-  self.assertTrue(done['readbackVerified']);self.assertEqual(calls,['personal_sync_forward_basis','personal_get_part4_v2']);secret.assert_called_once()
- def test_legacy_run_rejects_skips_before_build_or_publish(self):
-  adapter=Mock();adapter.load_private_session.return_value=(None,{},'')
-  adapter.private_watchlist.return_value=[SimpleNamespace(**s) for s in STOCKS]
-  collector=Mock(return_value=([],[],{'coverageComplete':True,'skippedCodes':['600000']}))
-  for publish in (False,True):
-   with patch.object(self.mod.basis,'build_records') as build,self.assertRaisesRegex(ValueError,'coverage_incomplete'):
-    self.mod.run(adapter,publish=publish,collect_fn=collector)
-   build.assert_not_called();adapter.part4_writer_secret.assert_not_called();adapter.private_rpc.assert_not_called()
  def test_mixed_batch_discards_whole_stock_but_checks_other_summary(self):
   good=index_note();bad={**good,'art_code':'AN202608260000000029'}
   other={**good,'art_code':'AN202608260000000030','codes':[{'stock_code':'000002'}]}
@@ -231,10 +209,6 @@ class SyncTests(unittest.TestCase):
    return data
   with self.assertRaisesRegex(ValueError,'report_coverage_incomplete'):
    offline_collect(self.mod,indexes=indexes,contents=foreign,**kwargs)
- def test_transport_failure_cannot_obtain_writer(self):
-  secret=Mock();bridge=SimpleNamespace(load_private_session=lambda:(None,{},''),private_watchlist=lambda *a:[SimpleNamespace(**s) for s in STOCKS],part4_writer_secret=secret)
-  with self.assertRaises(ValueError):self.mod.run(bridge,publish=True,now=datetime.fromisoformat(ASOF),collect_fn=Mock(side_effect=ValueError('forward_basis_public_transport_failed')))
-  secret.assert_not_called()
  def test_collector_requires_strict_bound_page_metadata(self):
   for change in [{'page_size':None},{'total_hits':2},{'page_index':2},{'page_size':True}]:
    with self.subTest(index=change),self.assertRaisesRegex(ValueError,'forward_basis_public_'):
@@ -450,5 +424,4 @@ class SyncTests(unittest.TestCase):
   rows,docs,meta=self.mod.collect_confirmed(STOCKS,datetime.fromisoformat(ASOF),public_adapter=bridge)
   self.assertEqual(docs,[])
   self.assertEqual(meta['indexPages'],0)
- def test_parser_dry_run_is_default(self):self.assertFalse(self.mod.parse_args([]).publish)
 if __name__=='__main__':unittest.main()

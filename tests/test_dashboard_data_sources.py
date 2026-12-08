@@ -110,16 +110,5 @@ class SourceTests(unittest.TestCase):
         with self.assertRaises(m.DataSourceError):
             m.provider_time(int(NOW.timestamp()*1000)+301000, NOW, '2026-09-09')
 
-    def test_legacy_dashboard_mx_entry_rejects_nested_quota_even_with_dtos(self):
-        import update_market as legacy
-        from unittest.mock import patch
-        from types import SimpleNamespace
-        body={'status':0,'data':{'data':{'message':'您本周金融数据量已达到上限',
-                                       'result':{'dataTableDTOList':[{'code':'600000'}]}}}}
-        response=SimpleNamespace(raise_for_status=lambda:None,json=lambda:body)
-        with patch.dict(legacy.os.environ,{'MX_APIKEY':'synthetic'}),patch.object(legacy.requests,'post',return_value=response):
-            with self.assertRaisesRegex(RuntimeError,'mx_provider_quota_exhausted'):
-                legacy.api_query('合成',2025)
-
 if __name__ == '__main__':
     unittest.main()

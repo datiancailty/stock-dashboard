@@ -1,12 +1,6 @@
-#!/usr/bin/env python3
-"""Public-source forward basis, authenticated narrow private writer, no MX/AI.
-
-Dry-run is default. Source snapshots are protected local evidence, never Git.
-A failed/incomplete public scan fails before obtaining a writer capability.
-"""
+"""Public-source dividend collectors; source snapshots are private local evidence."""
 from __future__ import annotations
-import argparse,json,os,re,hashlib,stat
-from collections import Counter
+import json,os,re,hashlib,stat
 from datetime import datetime,date
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -365,40 +359,3 @@ def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600
                    'paymentRows':payment_rows,'paymentPages':payment_pages,'indexWindowFrom':cutoffs,
                    'confirmedCoverage':{'complete':True,'scope':'all_distribution_history','source':SOURCE,
                                         'asOf':as_of,'codes':sorted(codes),'rowCount':len(rows)}}
-
-def run(adapter,*,publish=False,now=None,collect_fn=None):
- worker,config,token=adapter.load_private_session()
- stocks=[{'code':s.code,'name':s.name} for s in adapter.private_watchlist(worker,config,token)]
- started=now or datetime.now(BJ)
- rows,reports,meta=(collect_fn or collect)(stocks,started)
- if not isinstance(meta,dict) or meta.get('coverageComplete') is not True or meta.get('skippedCodes'):
-  raise ValueError('forward_basis_public_coverage_incomplete')
- as_of=(now or datetime.now(BJ)).isoformat(timespec='seconds')
- records=basis.build_records(rows,reports,stocks,as_of)
- if publish:
-  secret=adapter.part4_writer_secret(worker,config)
-  result=adapter.private_rpc(worker,config,token,'personal_sync_forward_basis',{'p_as_of':as_of,'p_records':records,'p_writer_secret':secret})
-  if not isinstance(result,dict) or type(result.get('stored')) is not int or result['stored']!=len(records):raise ValueError('forward_basis_publish_response_invalid')
-  back=adapter.private_rpc(worker,config,token,'personal_get_part4_v2',{})
-  actual={s.get('code'):s.get('forwardBasis') for s in back.get('stocks',[])} if isinstance(back,dict) else {}
-  expected={r['code']:{k:v for k,v in r.items() if k!='code'} for r in records}
-  if actual!=expected:raise ValueError('forward_basis_publish_readback_mismatch')
- counts=Counter(r['status'] for r in records)
- return {'status':'ok','source':'eastmoney_public_dividend_table_and_official_reports','watchlistCount':len(stocks),'coveredCount':len(records),
-         'coverageComplete':True,'readyCount':counts['ready'],'statusCounts':dict(counts),'published':publish,'readbackVerified':publish,
-         'asOf':as_of,'excludedFutureIndexRows':meta.get('excludedFutureIndexRows',0),'mxInvoked':False,'aiInvoked':False,'private_payload_not_emitted':True}
-
-def parse_args(argv=None):
- parser=argparse.ArgumentParser(description=__doc__);group=parser.add_mutually_exclusive_group()
- group.add_argument('--publish',action='store_true');group.add_argument('--dry-run',action='store_true')
- return parser.parse_args(argv)
-
-def main():
- args=parse_args()
- try:
-  import part4_official_announcement_sync as adapter
-  print(json.dumps(run(adapter,publish=args.publish),ensure_ascii=False));return 0
- except Exception as error:
-  category=str(error) if isinstance(error,ValueError) and re.fullmatch(r'forward_basis_[a-z_]+',str(error)) else 'forward_basis_public_sync_failed'
-  print(json.dumps({'status':'error','category':category,'private_payload_not_emitted':True}));return 2
-if __name__=='__main__':raise SystemExit(main())

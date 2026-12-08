@@ -84,8 +84,9 @@ class RefreshTests(unittest.TestCase):
   self.assertNotIn('--include-structured-pre-disclosures',commands['notices'])
   from types import SimpleNamespace
   for name in ('notices','forward','news'):
-   with patch.dict(m.os.environ,{},clear=True),patch('part4_daily_sync.read_mx_credential',side_effect=AssertionError('must not obtain unused provider key')),patch.object(m,'_run_child',return_value=SimpleNamespace(returncode=0,stdout='{"status":"ok","published":false}')):
+   with patch.dict(m.os.environ,{},clear=True),patch.object(m,'_run_child',return_value=SimpleNamespace(returncode=0,stdout='{"status":"ok","published":false}')) as child:
     result=m.run_stage(name,['synthetic.py'],False)
+    self.assertNotIn('MX_APIKEY',child.call_args.args[1])
     self.assertEqual(result['status'],'ok')
  def test_actual_readonly_stage_audit_ok_is_accepted_but_never_publish(self):
   m=self.module()

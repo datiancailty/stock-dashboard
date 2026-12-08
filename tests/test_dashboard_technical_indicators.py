@@ -83,21 +83,16 @@ class DashboardTechnicalIndicatorsTests(unittest.TestCase):
             mod.compute_boll([{'date': '2026-09-09', 'close': 11}], **kw)
 
 
-    def test_regression_parity_with_existing_dashboard_source(self):
-        # Execute only the pure function AST: no requests/env/import side effects.
-        import ast
+    def test_weekly_boll_regression(self):
         mod = self.module()
-        source = (SCRIPTS / 'update_market.py').read_text()
-        function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == 'weekly_boll_from_daily')
-        scope: dict = {'statistics': statistics}
-        exec(compile(ast.Module(body=[function], type_ignores=[]), '<existing weekly BOLL>', 'exec'), scope)
         start = date(2023, 10, 2)
         rows = [{'date': start + timedelta(days=i), 'close': 10.0 + (i % 29) / 10} for i in range(801) if (start + timedelta(days=i)).weekday() < 5]
-        for count in (150, 240, len(rows)):
+        for count, stamp, upper, middle, lower in [(150, '2024-04-26', 13.192, 11.435, 9.678), (240, '2024-08-30', 12.976, 11.275, 9.574), (573, '2025-12-10', 13.027, 11.33, 9.633)]:
             history = rows[:count]
             result = mod.compute_boll(history, timeframe='week', as_of=history[-1]['date'], adjustment='forward', include_current_period=True, expected_trade_dates=None)
-            old = scope['weekly_boll_from_daily'](history)
-            self.assertEqual({key: result[key] for key in old}, old)
+            expected = dict(asOf=stamp, basis='前复权周K', period=20, multiplier=2, stddev='sample',
+                            sampleCount=20, upper=upper, middle=middle, lower=lower)
+            self.assertEqual({key: result[key] for key in expected}, expected)
 
     def test_constant_empty_and_period_last_close_regressions(self):
         mod = self.module()

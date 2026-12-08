@@ -1,3 +1,5 @@
+> **历史归档（已退役，仅留作取证）**
+
 # API-session snapshot DELETE compatibility
 
 ## Failure boundary

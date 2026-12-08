@@ -1,3 +1,5 @@
+> **历史归档（已退役，仅留作取证）**
+
 # ACK publication repair — source and Hosted are separate gates
 
 ## Failure modes reproduced in local PostgreSQL

@@ -14,12 +14,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SYNC_PATH = SCRIPTS / "part4_official_announcement_sync.py"
-MARKET_PATH = SCRIPTS / "update_market.py"
 MIGRATION_PATH = ROOT / "supabase" / "migrations" / "20260831010000_personal_part4_official_dividend_notices.sql"
 PREFLIGHT_PATH = ROOT / "supabase" / "verification" / "personal_part4_official_dividend_notices_preflight.sql"
 POSTFLIGHT_PATH = ROOT / "supabase" / "verification" / "personal_part4_official_dividend_notices_postflight.sql"
 POST_SYNC_PATH = ROOT / "supabase" / "verification" / "personal_part4_official_dividend_notices_post_sync.sql"
-FUTURE_WORKER_PATH = SCRIPTS / "personal_future_dividend_grid_sync.py"
 QUOTE_WORKER_PATH = SCRIPTS / "personal_market_snapshot_sync.py"
 APP_PATH = ROOT / "assets" / "app.js"
 INDEX_PATH = ROOT / "index.html"
@@ -51,7 +49,6 @@ def direct_raw(art_code: str, title: str, columns: list[str], day: str = "2026-0
 
 def main() -> None:
     sync = load(SYNC_PATH, "part4_official_sync_test")
-    market = load(MARKET_PATH, "part4_legacy_market_test")
     start = sync.date(2026, 8, 1)
     end = sync.date(2026, 8, 31)
     stock = sync.Stock(code="000333", name="合成标的")
@@ -150,77 +147,6 @@ def main() -> None:
     else:
         raise AssertionError("incomplete coverage was accepted")
 
-    assert market.dividend_period("2026年中期分配") == (2026, "interim")
-    assert market.dividend_period("2026中期分配") == (2026, "interim")
-
-    payload_blank = mx_payload(
-        [
-            {
-                "title": "合成标的 000333",
-                "table": {
-                    "headName": ["2026年中期分配"],
-                    "每股股利(税前,元)": ["0.2"],
-                    "分红方案": ["10派2元"],
-                    "方案进度": [""],
-                    "股权登记日": ["2026-08-29"],
-                    "除权除息日": ["2026-08-30"],
-                    "派息日": ["2026-08-31"],
-                },
-            }
-        ]
-    )
-    _, blank_events = market.parse(payload_blank, [{"code": "000333", "name": "合成标的"}], 2026, {"stocks": [], "events": []}, {"000333": 10}, {}, {})
-    assert not blank_events, "blank progress must not become implementation evidence"
-    assert market.implementation_status("实施分配")
-    assert not market.implementation_status("不实施分配")
-    assert not market.implementation_status("预案")
-    assert market.planned_status("股东大会通过")
-    assert market.planned_status("董事会预案")
-    assert market.planned_status("审核中") is False
-    assert market.planned_status("预披露") is True
-    assert not market.planned_status("取消分配")
-
-    payload_two_periods = mx_payload(
-        [
-            {
-                "title": "合成标的 000333",
-                "table": {
-                    "headName": ["2026年度分配", "2026年中期分配"],
-                    "每股股利(税前,元)": ["0.2", "0.1"],
-                    "分红方案": ["10派2元", "10派1元"],
-                    "方案进度": ["实施分配", "实施分配"],
-                    "股权登记日": ["2026-08-29", "2026-08-29"],
-                    "除权除息日": ["2026-08-30", "2026-08-30"],
-                    "派息日": ["2026-08-31", "2026-08-31"],
-                },
-            }
-        ]
-    )
-    _, same_day_events = market.parse(payload_two_periods, [{"code": "000333", "name": "合成标的"}], 2026, {"stocks": [], "events": []}, {"000333": 10}, {}, {})
-    assert len(same_day_events) == 6, "same-day annual/interim events must not collide"
-
-    future_payload = mx_payload(
-        [{"title":"合成标的 000333","table":{"headName":["2027年中期分配"],"每股股利(税前,元)":["0.3"],"分红方案":["10派3元"],"方案进度":["股东大会通过"]}}]
-    )
-    future_stocks, _ = market.parse(future_payload, [{"code":"000333","name":"合成标的"}], 2026, {"stocks":[],"events":[]}, {"000333":10}, {}, {})
-    assert future_stocks[0]["futureDividend"] == 0.3 and future_stocks[0]["annualDividend"] == 0 and future_stocks[0]["interimDividend"] == 0
-    rebuilt_previous={"stocks":[{**future_stocks[0],"futureDividend":0,"futureDividendStatus":None}],"events":[]}
-    rebuilt_stocks, _ = market.parse(future_payload, [{"code":"000333","name":"合成标的"}], 2026, rebuilt_previous, {"000333":10}, {}, {})
-    assert rebuilt_stocks[0]["futureDividend"] == 0.3, "repeated complete snapshot must not double future dividend"
-    pre_disclosure_payload = mx_payload(
-        [{"title":"合成标的 000333","table":{"headName":["2027年中期分配"],"每股股利(税前,元)":["0.3"],"分红方案":["10派3元"],"方案进度":["预披露"]}}]
-    )
-    pre_disclosure_stocks, _ = market.parse(pre_disclosure_payload, [{"code":"000333","name":"合成标的"}], 2026, {"stocks":[],"events":[]}, {"000333":10}, {}, {})
-    assert pre_disclosure_stocks[0]["futureDividend"] == 0.3
-    assert pre_disclosure_stocks[0]["futureDividendStatus"] == "已公告预披露"
-    try:
-        market.assert_dividend_dto_coverage([], [{"code":"000333","name":"合成标的"}])
-    except RuntimeError as exc:
-        assert str(exc) == "dividend_source_coverage_incomplete"
-    else:
-        raise AssertionError("missing structured stock response was accepted")
-    assert market.dividend_query_batches([{"code":str(i).zfill(6)} for i in range(11)]) and len(market.dividend_query_batches([{"code":str(i).zfill(6)} for i in range(11)])) == 3
-
     migration = MIGRATION_PATH.read_text(encoding="utf-8")
     preflight = PREFLIGHT_PATH.read_text(encoding="utf-8")
     postflight = POSTFLIGHT_PATH.read_text(encoding="utf-8")
@@ -239,7 +165,6 @@ def main() -> None:
     assert "p_worker_declared_input_sha256" in SYNC_PATH.read_text(encoding="utf-8")
     assert "pg_advisory_xact_lock" in migration
     assert "create or replace function public.personal_replace_watchlist" in migration
-    assert "DISCLOSED_FUTURE_PROGRESS_ALLOWLIST" in MARKET_PATH.read_text(encoding="utf-8")
     market_snapshot_sql = migration.split("create or replace function public.personal_sync_market_snapshot", 1)[1].split("create or replace function public.personal_sync_future_dividend_grid", 1)[0]
     future_grid_sql = migration.split("create or replace function public.personal_sync_future_dividend_grid", 1)[1].split("create or replace function public.personal_get_part4", 1)[0]
     assert market_snapshot_sql.index("pg_advisory_xact_lock") < market_snapshot_sql.index("select count(*) into v_expected_count"), "quote lock must precede current-watchlist validation"
@@ -260,13 +185,8 @@ def main() -> None:
     assert "已公告待实施', '已公告预披露" in migration
     assert "future_dividend = 0 and status is null" in migration
     assert "personal_sync_market_snapshot" in migration
-    assert QUOTE_WORKER_PATH.exists() and FUTURE_WORKER_PATH.exists()
-    future_worker = FUTURE_WORKER_PATH.read_text(encoding="utf-8")
+    assert QUOTE_WORKER_PATH.exists()
     quote_worker = QUOTE_WORKER_PATH.read_text(encoding="utf-8")
-    assert "assert_dividend_dto_coverage" in future_worker
-    assert "official_pre_disclosure_codes" in future_worker
-    assert "中期分红预披露" in future_worker
-    assert "personal_sync_future_dividend_grid" in future_worker
     assert "personal_sync_market_snapshot" in quote_worker
     assert "sources.fetch_quotes" in quote_worker
     assert "data_coverage_incomplete" in (SCRIPTS / "dashboard_data_sources.py").read_text(encoding="utf-8")
@@ -296,8 +216,6 @@ def main() -> None:
     print("generic_report_not_silently_promoted=true")
     print("pagination_and_coverage_gate_fail_closed=true")
     print("structured_pre_disclosure_is_explicitly_labeled=true")
-    print("legacy_blank_progress_no_longer_means_implemented=true")
-    print("same_day_annual_and_interim_events_preserved=true")
     print("no_private_config_keychain_session_or_network_used=true")
 
 

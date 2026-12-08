@@ -85,7 +85,7 @@ def run_stage(name,args,publish,*,access_token=None):
  except subprocess.TimeoutExpired:return _stage_timeout(name,publish)
  except Exception:return {'status':'error','category':'stage_response_or_execution_failed','published':False}
 
-def run_refresh(publish=False,health_reporter=None,stage_callback=None):
+def run_refresh(publish=False,health_reporter=None):
  now=datetime.now(BJ);start=(now.date()-timedelta(days=34)).isoformat()
  commands={
  'notices':['scripts/part4_official_announcement_sync.py','sync','--from',start,'--to',now.date().isoformat(),'--include-implementation-dates'],
@@ -111,7 +111,6 @@ def run_refresh(publish=False,health_reporter=None,stage_callback=None):
  if health_reporter is not None:health_reporter.start()
  for name,args in commands.items():
   running={'status':'running','category':'running','published':False}
-  if stage_callback is not None:stage_callback(name,running)
   if health_reporter is not None:health_reporter.stage(name,running)
   # Public forward collector now proves its own full official-source scan;
   # it no longer consumes the Part4 notice writer's result.
@@ -127,7 +126,6 @@ def run_refresh(publish=False,health_reporter=None,stage_callback=None):
   if category not in ('stage_timeout','stage_failed','stage_response_or_execution_failed','forward_rpc_result_unknown'):
    category=error_category(category)
   print(f"[stage] {name} status={stage['status']} category={category} elapsed={elapsed:.1f}s",file=sys.stderr,flush=True)
-  if stage_callback is not None:stage_callback(name,stages[name])
   if health_reporter is not None:health_reporter.stage(name,stages[name])
  complete=all(s['status']=='ok' for s in stages.values())
  published=publish and complete and all(s.get('published') is True for s in stages.values())

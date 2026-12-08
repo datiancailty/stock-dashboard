@@ -1,0 +1,237 @@
+{
+  "position": [
+    ["value", null],
+    ["value", null],
+    ["error", "TypeError", "unsupported operand type(s) for -: 'NoneType' and 'int'"],
+    ["error", "KeyError", "'low'"],
+    ["error", "TypeError", "'<=' not supported between instances of 'int' and 'NoneType'"],
+    ["value", {"high": 2, "low": 2, "percent": 50.0, "zone": "中部"}],
+    ["value", {"high": 3, "low": 0, "percent": 0.0, "zone": "下部"}],
+    ["value", {"high": 3, "low": 0, "percent": 0.0, "zone": "下部"}],
+    ["value", {"high": 3, "low": 0, "percent": 33.3, "zone": "下部"}],
+    ["value", {"high": 3, "low": 0, "percent": 33.3, "zone": "下部"}],
+    ["value", {"high": 3, "low": 0, "percent": 33.4, "zone": "中部"}],
+    ["value", {"high": 3, "low": 0, "percent": 66.7, "zone": "中部"}],
+    ["value", {"high": 3, "low": 0, "percent": 100.0, "zone": "上部"}],
+    ["value", {"high": 3, "low": 0, "percent": 100.0, "zone": "上部"}]
+  ],
+  "normalization": [
+    {"cleaned": "", "estimate": {"estimatedDividendPerShare": null, "calculation": "公告尚未同时披露可计算每股分红所需的明确数字", "confidence": "待补充", "status": "信息提示", "inputs": {"payoutRatio": null, "distributionBase": null, "shares": null}}},
+    {"cleaned": "", "estimate": {"estimatedDividendPerShare": null, "calculation": "公告尚未同时披露可计算每股分红所需的明确数字", "confidence": "待补充", "status": "信息提示", "inputs": {"payoutRatio": null, "distributionBase": null, "shares": null}}},
+    {"cleaned": "每10股派发现金红利2元", "estimate": {"estimatedDividendPerShare": 0.2, "calculation": "公告直接披露：每10股派发现金红利2元，2 ÷ 10 = 0.2元/股", "confidence": "高", "status": "已实施", "inputs": {"directPerShare": 0.2}}},
+    {"cleaned": "归母净利润2亿元,分红比例50%,总股本1亿股", "estimate": {"estimatedDividendPerShare": 1.0, "calculation": "公告披露基数 2e+08元 × 分红比例 50% ÷ 总股本 1e+08股 = 1元/股", "confidence": "中", "status": "政策预估", "inputs": {"distributionBase": 200000000.0, "payoutRatio": 0.5, "shares": 100000000.0, "quotes": ["归母净利润2亿元", "分红比例50%", "总股本1亿股"]}}},
+    {"cleaned": "现金分红总额2亿元；总股本4亿股", "estimate": {"estimatedDividendPerShare": 0.5, "calculation": "现金分红总额 2e+08元 ÷ 总股本 4e+08股 = 0.5元/股", "confidence": "中", "status": "正式预案", "inputs": {"totalDividend": 200000000.0, "shares": 400000000.0, "quotes": ["现金分红总额2亿元", "总股本4亿股"]}}},
+    {"cleaned": "营业收入1,234.56万元,尚需提交", "estimate": {"estimatedDividendPerShare": null, "calculation": "公告尚未同时披露可计算每股分红所需的明确数字", "confidence": "待补充", "status": "正式预案", "inputs": {"payoutRatio": null, "distributionBase": 12345600.0, "shares": null}}}
+  ],
+  "identity": [
+    {"stock": {"code": "600000", "name": "合成甲"}, "id": "252325db3d4703383136"},
+    {"stock": {"code": "600000", "name": "合成甲"}, "id": "252325db3d4703383136"},
+    {"stock": {"code": "000001", "name": "合成乙"}, "id": "7dcfbbbf492724348d45"},
+    {"stock": null, "id": "47a78ac52225486bf403"}
+  ],
+  "mapped": [
+    {
+      "id": "252325db3d4703383136",
+      "code": "600000",
+      "name": "合成甲",
+      "title": "合成甲公告",
+      "publishedAt": "2026-09-01",
+      "type": "NEWS",
+      "source": "东方财富资讯",
+      "url": "",
+      "summary": "",
+      "firstSeenAt": "2026-09-04T18:00:00+08:00",
+      "estimatedDividendPerShare": null,
+      "calculation": "公告尚未同时披露可计算每股分红所需的明确数字",
+      "confidence": "待补充",
+      "status": "信息提示",
+      "inputs": {"payoutRatio": null, "distributionBase": null, "shares": null},
+      "sourceClass": "news_search",
+      "officialVerified": false
+    },
+    {
+      "id": "04a8922edb088efad816",
+      "code": "000001",
+      "name": "合成乙",
+      "title": "合成乙公告",
+      "publishedAt": "2026-09-01",
+      "type": "NEWS",
+      "source": "东方财富资讯",
+      "url": "",
+      "summary": "",
+      "firstSeenAt": "2026-09-04T18:00:00+08:00",
+      "estimatedDividendPerShare": null,
+      "calculation": "公告尚未同时披露可计算每股分红所需的明确数字",
+      "confidence": "待补充",
+      "status": "信息提示",
+      "inputs": {"payoutRatio": null, "distributionBase": null, "shares": null},
+      "sourceClass": "news_search",
+      "officialVerified": false
+    }
+  ],
+  "evaluations": {
+    "no_data": {"criterion": "30个交易日内最高价达到指令价+5%", "entryPrice": 100.0, "evaluatedAt": "2026-08-20T00:00:00+08:00", "latestReturnPct": 0.0, "maxGainPct": 0.0, "observedTradingDays": 0, "status": "no_data", "targetPrice": 105.0},
+    "unchanged": null,
+    "not_scored": {"reason": "非明确买入指令，不计入买入命中率", "status": "not_scored"},
+    "not_scored_3": {"extra": null, "status": "not_scored"},
+    "pending": {"criterion": "30个交易日内最高价达到指令价+5%", "entryPrice": 100.0, "evaluatedAt": "2026-08-20T00:00:00+08:00", "latestReturnPct": 2.0, "maxGainPct": 4.0, "observedTradingDays": 1, "status": "pending", "targetPrice": 105.0},
+    "pending_5": {"criterion": "30个交易日内最高价达到指令价+5%", "entryPrice": 100.0, "evaluatedAt": "2026-08-20T00:00:00+08:00", "latestReturnPct": 2.0, "maxGainPct": 4.0, "observedTradingDays": 29, "status": "pending", "targetPrice": 105.0},
+    "failed": {"criterion": "30个交易日内最高价达到指令价+5%", "entryPrice": 100.0, "evaluatedAt": "2026-08-20T00:00:00+08:00", "latestReturnPct": 2.0, "maxGainPct": 4.0, "observedTradingDays": 30, "status": "failed", "targetPrice": 105.0},
+    "success": {"calendarDaysToHit": 42, "criterion": "30个交易日内最高价达到指令价+5%", "entryPrice": 100.0, "evaluatedAt": "2026-08-20T00:00:00+08:00", "firstHitAt": "2026-08-12", "latestReturnPct": 2.0, "maxGainPct": 6.0, "observedTradingDays": 30, "status": "success", "targetPrice": 105.0, "tradingDaysToHit": 30},
+    "success_8": {"calendarDaysToHit": 1, "criterion": "30个交易日内最高价达到指令价+5%", "entryPrice": 100.0, "evaluatedAt": "2026-08-20T00:00:00+08:00", "firstHitAt": "2026-07-02", "latestReturnPct": 2.0, "maxGainPct": 6.0, "observedTradingDays": 30, "status": "success", "targetPrice": 105.0, "tradingDaysToHit": 1}
+  },
+  "stats": {
+    "no_data": {
+      "criterion": "分批买入后30个交易日内，盘中最高价达到指令价+5%",
+      "targetGainPct": 5,
+      "windowTradingDays": 30,
+      "totalCommands": 1,
+      "buyCommands": 1,
+      "resolved": 0,
+      "successes": 0,
+      "failures": 0,
+      "pending": 1,
+      "successRate": null,
+      "avgTradingDaysToHit": null,
+      "avgCalendarDaysToHit": null,
+      "weeklyUpperHits": 0,
+      "weeklyUpperRate": 0.0,
+      "avgTradingDaysToWeeklyUpper": null
+    },
+    "not_scored": {
+      "criterion": "分批买入后30个交易日内，盘中最高价达到指令价+5%",
+      "targetGainPct": 5,
+      "windowTradingDays": 30,
+      "totalCommands": 1,
+      "buyCommands": 0,
+      "resolved": 0,
+      "successes": 0,
+      "failures": 0,
+      "pending": 0,
+      "successRate": null,
+      "avgTradingDaysToHit": null,
+      "avgCalendarDaysToHit": null,
+      "weeklyUpperHits": 0,
+      "weeklyUpperRate": null,
+      "avgTradingDaysToWeeklyUpper": null
+    },
+    "failed": {
+      "criterion": "分批买入后30个交易日内，盘中最高价达到指令价+5%",
+      "targetGainPct": 5,
+      "windowTradingDays": 30,
+      "totalCommands": 1,
+      "buyCommands": 1,
+      "resolved": 1,
+      "successes": 0,
+      "failures": 1,
+      "pending": 0,
+      "successRate": 0.0,
+      "avgTradingDaysToHit": null,
+      "avgCalendarDaysToHit": null,
+      "weeklyUpperHits": 0,
+      "weeklyUpperRate": 0.0,
+      "avgTradingDaysToWeeklyUpper": null
+    },
+    "success": {
+      "criterion": "分批买入后30个交易日内，盘中最高价达到指令价+5%",
+      "targetGainPct": 5,
+      "windowTradingDays": 30,
+      "totalCommands": 1,
+      "buyCommands": 1,
+      "resolved": 1,
+      "successes": 1,
+      "failures": 0,
+      "pending": 0,
+      "successRate": 100.0,
+      "avgTradingDaysToHit": 30.0,
+      "avgCalendarDaysToHit": 42.0,
+      "weeklyUpperHits": 0,
+      "weeklyUpperRate": 0.0,
+      "avgTradingDaysToWeeklyUpper": null
+    },
+    "success_8": {
+      "criterion": "分批买入后30个交易日内，盘中最高价达到指令价+5%",
+      "targetGainPct": 5,
+      "windowTradingDays": 30,
+      "totalCommands": 1,
+      "buyCommands": 1,
+      "resolved": 1,
+      "successes": 1,
+      "failures": 0,
+      "pending": 0,
+      "successRate": 100.0,
+      "avgTradingDaysToHit": 1.0,
+      "avgCalendarDaysToHit": 1.0,
+      "weeklyUpperHits": 0,
+      "weeklyUpperRate": 0.0,
+      "avgTradingDaysToWeeklyUpper": null
+    }
+  },
+  "windows": {
+    "0/None": [["no_data", "no_data", true, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["not_scored", "not_scored", true, false], ["not_scored_3", "not_scored", false, false]],
+    "1/None": [["pending", "no_data", true, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["not_scored", "not_scored", true, false], ["not_scored_3", "not_scored", false, false]],
+    "29/None": [["pending_5", "no_data", true, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["not_scored", "not_scored", true, false], ["not_scored_3", "not_scored", false, false]],
+    "30/None": [["failed", "failed", true, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["not_scored", "not_scored", true, false], ["not_scored_3", "not_scored", false, false]],
+    "31/31": [["failed", "failed", true, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["not_scored", "not_scored", true, false], ["not_scored_3", "not_scored", false, false]],
+    "30/30": [["success", "success", true, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["not_scored", "not_scored", true, false], ["not_scored_3", "not_scored", false, false]],
+    "31/1": [["success_8", "success_8", true, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["unchanged", "no_data", false, false], ["not_scored", "not_scored", true, false], ["not_scored_3", "not_scored", false, false]]
+  },
+  "refresh_records": {
+    "database-source-1": {
+      "sourceId": "database-source-1",
+      "previousPayload": {"id": "payload-id-1", "recommendationId": "brief-old-1", "date": "2026-09-01", "recommendedAt": "2026-09-01T15:00:00+08:00", "code": "600000", "action": "分批买入", "snapshot": {"price": 100}, "evaluation": {"status": "pending"}},
+      "evaluation": {
+        "status": "success",
+        "criterion": "30个交易日内最高价达到指令价+5%",
+        "entryPrice": 100.0,
+        "targetPrice": 105.0,
+        "observedTradingDays": 3,
+        "maxGainPct": 6.0,
+        "latestReturnPct": 2.0,
+        "firstHitAt": "2026-09-02",
+        "tradingDaysToHit": 1,
+        "calendarDaysToHit": 1,
+        "evaluatedAt": "2026-09-04T18:00:00+08:00",
+        "observationAsOf": "2026-09-04",
+        "dataSource": "legacy_eastmoney_tencent_unadjusted_daily"
+      }
+    },
+    "settled-success": {
+      "sourceId": "settled-success",
+      "previousPayload": {"id": "payload-id-1", "recommendationId": "brief-old-1", "date": "2026-07-01", "recommendedAt": "2026-07-01", "code": "600000", "action": "分批买入", "snapshot": {"price": 100}, "evaluation": {"status": "success", "observedTradingDays": 30, "evaluatedAt": "2026-08-31T18:00:00+08:00", "firstHitAt": "2026-07-02", "tradingDaysToHit": 1}},
+      "evaluation": {"status": "success", "observedTradingDays": 30, "evaluatedAt": "2026-08-31T18:00:00+08:00", "firstHitAt": "2026-07-02", "tradingDaysToHit": 1}
+    },
+    "settled-failed": {
+      "sourceId": "settled-failed",
+      "previousPayload": {"id": "payload-id-1", "recommendationId": "brief-old-1", "date": "2026-07-01", "recommendedAt": "2026-07-01", "code": "600000", "action": "分批买入", "snapshot": {"price": 100}, "evaluation": {"status": "failed", "observedTradingDays": 30, "evaluatedAt": "2026-08-31T18:00:00+08:00", "firstHitAt": null, "tradingDaysToHit": null}},
+      "evaluation": {"status": "failed", "observedTradingDays": 30, "evaluatedAt": "2026-08-31T18:00:00+08:00", "firstHitAt": null, "tradingDaysToHit": null}
+    },
+    "nonbuy": {"sourceId": "database-source-1", "previousPayload": {"id": "payload-id-1", "recommendationId": "brief-old-1", "date": "2026-09-01", "recommendedAt": "2026-09-01T15:00:00+08:00", "code": "600000", "action": "当前不买", "snapshot": {"price": 100}, "evaluation": null}, "evaluation": {"status": "not_scored", "reason": "非明确买入指令，不计入买入命中率"}}
+  },
+  "refresh_scenarios": {
+    "active": {"records": ["database-source-1"], "performance": {"totalCommands": 1, "buyCommands": 1, "resolved": 1, "successes": 1, "failures": 0, "successRate": 100.0, "avgTradingDaysToHit": 1.0, "avgCalendarDaysToHit": 1.0, "weeklyUpperRate": 0.0, "retainedSettled": 0, "calendarSource": "provided_exchange_calendar"}},
+    "mixed": {
+      "records": ["database-source-1", "settled-success", "settled-failed"],
+      "performance": {"totalCommands": 3, "buyCommands": 3, "resolved": 3, "successes": 2, "failures": 1, "successRate": 66.7, "avgTradingDaysToHit": 1.0, "avgCalendarDaysToHit": 0.5, "weeklyUpperRate": 0.0, "retainedSettled": 2, "calendarSource": "provided_exchange_calendar"}
+    },
+    "settled": {"records": ["settled-success", "settled-failed"], "performance": {"totalCommands": 2, "buyCommands": 2, "resolved": 2, "successes": 1, "failures": 1, "successRate": 50.0, "avgTradingDaysToHit": 1.0, "avgCalendarDaysToHit": 0.0, "weeklyUpperRate": 0.0, "retainedSettled": 2, "calendarSource": "retained_only"}},
+    "nonbuy": {"records": ["nonbuy"], "performance": {"totalCommands": 1, "buyCommands": 0, "resolved": 0, "successes": 0, "failures": 0, "successRate": null, "avgTradingDaysToHit": null, "avgCalendarDaysToHit": null, "weeklyUpperRate": null, "retainedSettled": 0, "calendarSource": "retained_only"}}
+  },
+  "refresh_common": {
+    "asOf": "2026-09-04T18:00:00+08:00",
+    "dataAsOf": "2026-09-04",
+    "previousMeta": {"updatedAt": "2026-09-01T15:00:00+08:00", "analysis": {"frozen": true}}
+  },
+  "performance_common": {
+    "criterion": "分批买入后30个交易日内，盘中最高价达到指令价+5%",
+    "targetGainPct": 5,
+    "windowTradingDays": 30,
+    "pending": 0,
+    "weeklyUpperHits": 0,
+    "avgTradingDaysToWeeklyUpper": null,
+    "asOf": "2026-09-04T18:00:00+08:00",
+    "dataAsOf": "2026-09-04",
+    "dataSource": "legacy_eastmoney_tencent_unadjusted_daily",
+    "method": "legacy_30d_plus5_v1"
+  }
+}

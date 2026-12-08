@@ -24,6 +24,24 @@ class ForwardBasisTests(unittest.TestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
 
+    def test_staged_sql_contract_does_not_replace_legacy_functions(self):
+        import re
+        staged = PATH.parents[1] / 'supabase' / 'staged'
+        migration = staged / '20260909020000_personal_forward_basis.sql'
+        self.assertTrue(migration.exists(), 'separate staged storage not implemented')
+        sql = migration.read_text()
+        functions = re.findall(r'create(?: or replace)? function public\.([a-z0-9_]+)', sql.lower())
+        self.assertEqual(set(functions), {'personal_sync_forward_basis', 'personal_get_part4_v2'})
+        self.assertIn('public.personal_get_part4()', sql)
+        self.assertIn('forwardBasis', sql)
+        self.assertIn('forward_basis_time_regression', sql)
+        self.assertIn('forward_basis_same_time_conflict', sql)
+        self.assertIn('forward_basis_coverage_incomplete', sql)
+        self.assertIn('personal_part4_sync_writer_credentials', sql)
+        self.assertIn('enable row level security', sql)
+        self.assertNotRegex(sql.lower(), r'(?:update|insert into|delete from) public\.personal_documents')
+        self.assertTrue((staged / '20260909020000_personal_forward_basis_postflight.sql').exists())
+
     def test_latest_interim_replaces_old_not_added_to_ttm(self):
         rows = [event(2025, 'interim', '.5'), event(2025, 'annual', '.88'),
                 event(2026, 'interim', '.5', status='announced')]

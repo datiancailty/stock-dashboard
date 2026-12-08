@@ -11,6 +11,7 @@
 
 输出结构、市场判断、拼音算法、排序均与原脚本保持一致，仅更换数据源。
 """
+import argparse
 import json
 import time
 from io import BytesIO
@@ -177,6 +178,7 @@ def fetch_bse() -> list[tuple[str, str]]:
 
 
 def main() -> None:
+    argparse.ArgumentParser().parse_args()
     pairs: list[tuple[str, str]] = []
     pairs.extend(fetch_sse("1"))    # 上交所主板
     pairs.extend(fetch_sse("8"))    # 上交所科创板

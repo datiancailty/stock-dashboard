@@ -8,7 +8,7 @@ class MaintenanceEntryTests(unittest.TestCase):
         self.assertTrue(path.is_file(), 'one current maintenance index is missing')
         text = path.read_text()
         for contract in ('GitHub Pages', 'Supabase', 'GitHub Actions', 'daily-refresh.yml',
-                         '工作日北京时间 16:00', 'update-catalog.yml', '每月',
+                         '工作日北京时间 16:17', 'update-catalog.yml', '每月',
                          '旧 VPS 和 Mac 看板调度已停用', '仅供取证'):
             self.assertIn(contract, text)
         self.assertIn('MAINTENANCE-ENTRY.md', (ROOT/'README.md').read_text())

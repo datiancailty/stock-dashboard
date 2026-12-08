@@ -27,6 +27,33 @@ async function app(t) {
   t.after(()=>w.close());
   return {w,run,calls,document:w.document};
 }
+test('BOLL shows numeric dividend and widens only six through eight rendered levels',async t=>{
+  const {run,document}=await app(t);
+  for(const [sell,buy,wide] of [[2,3,false],[4,4,false],[5,5,false],[3,6,true],[8,8,true]]){
+    run(`bollSettings.sellCount=${sell};bollSettings.buyCount=${buy};renderBollGrid();`);
+    const table=document.querySelector('#bollGroups table');
+    assert.equal(table.classList.contains('boll-wide'),wide);
+    assert.equal(table.rows[0].cells[7].textContent,'每股分红(元)');
+    const row=[...table.rows].find(r=>r.textContent.includes('600000'));
+    assert.equal(row.cells[7].textContent,'1.000');
+    assert.doesNotMatch(row.outerHTML,/2026-09-10|指标数据|source-pill/);
+  }
+});
+
+test('Part3 shows compact selected components with one latest basis timestamp',async t=>{
+  const {run,document}=await app(t);
+  run(`market.stocks[0].confirmedBasis={status:'ready',amount:1,asOf:'2026-09-10T12:30:00Z',components:[{reportDate:'2025-12-31',amount:1}]};
+    market.stocks[1].forwardBasis={status:'ready',amount:1.4354904,asOf:'2026-09-10T19:00:00+08:00',components:{annual:{year:2025,amount:1.4354904},interim:{year:2026,amount:0}}};renderGrid();`);
+  const rows=document.querySelectorAll('#gridBody tr');
+  assert.match(rows[0].cells[1].textContent,/近12月实付.*2025年报 1/);
+  assert.equal(rows[1].cells[1].textContent,'2025年报 1.4354904 + 2026中报 0');
+  assert.equal(rows[1].cells[2].textContent,'1.4354904');
+  assert.doesNotMatch(document.querySelector('#gridBody').textContent,/口径|北京时间|公告依据/);
+  assert.match(document.querySelector('#gridBasisUpdatedAt').textContent,/20:30:00/);
+  run('authSession=null;renderGrid();');
+  assert.doesNotMatch(document.querySelector('#gridBasisUpdatedAt').textContent,/20:30:00/);
+});
+
 test('BOLL readiness requires real lower/middle/upper and rejects mid-only',async t=>{
   const {run,document}=await app(t);
   assert.equal(run("watchlistDataStatus('600000',2).tone"),'good');

@@ -171,7 +171,8 @@ test('Part2 unknown forward yield stays null, never displays 0 percent',()=>{
 test('Part2 missing basis row renders dash without crashing',()=>{
  const c=context(['forwardGridDividend','forwardGridSource','bollYield','bollRow'],{bollLevels:()=>({sell:[],buy:[]}),bollTrack:()=>'',bollVisual:()=>'',escapeHtml:String,money:n=>Number(n).toFixed(2)});
  const html=c.bollRow({code:'600000',name:'合成甲',price:10,weeklyBoll:{asOf:'2026-08-28'},forwardBasis:{status:'missing',amount:null}});
- assert.match(html,/指标数据：2026-08-28/);
+ assert.doesNotMatch(html,/指标数据|2026-08-28|source-pill/);
+ assert.match(html,/<td><strong>—<\/strong><\/td><\/tr>/);
  assert.match(html,/boll-yield"><strong>—<\/strong>/);
 });
 test('Part5 missing estimates are not numeric zero',()=>{

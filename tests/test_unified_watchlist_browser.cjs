@@ -24,6 +24,10 @@ const catalog=[...rows.map(x=>({...x,market:'SH'})),{code:'600008',name:'合成�
 function installSyntheticClient(rows){
   const dates='2026-09-10';
   const snapshot={stocks:rows.map((x,i)=>({code:x.code,name:x.name,price:10+i,quoteAsOf:dates,weeklyBoll:{asOf:dates,lower:7+i,middle:9.5+i,upper:11+i},positions:{asOf:dates},forwardBasis:{status:'missing',amount:null},confirmedBasis:{status:'ready',amount:1,windowStart:'2025-09-10',windowEnd:dates}})),events:[],updatedAt:dates+'T18:00:00+08:00'};
+ // Keep the primary Part2 fixture intact; vary independent inputs on other cards.
+ snapshot.stocks[1].confirmedBasis={status:'missing',amount:null};
+ snapshot.stocks[2].confirmedBasis.amount=0;
+ snapshot.stocks[3].price=null;
  let saved=structuredClone(rows), callback;
  const session={user:{id:'synthetic-only'}};
  window.supabase={createClient:()=>({auth:{
@@ -128,7 +132,27 @@ async function desktopChecks(page,tab){
  if(tab==='holdings'){
   const cards=await page.locator('[data-watchlist-code]:visible').evaluateAll(es=>es.map(e=>Math.round(e.getBoundingClientRect().top)));
   const counts=Object.values(cards.reduce((o,y)=>(o[y]=(o[y]||0)+1,o),{}));
-  verify('1440px: nine watchlist cards in rows of 3–4 except last',cards.length===9&&counts.slice(0,-1).every(n=>n===3||n===4)&&counts.length>=3&&counts.at(-1)<=4,counts);
+  verify('1440px: four cards per full row',counts.join(',')==='4,4,1',counts);
+  const first=page.locator('[data-watchlist-code="600000"]');
+  // Measure the visible text itself: a shared wrapper need not imply a shared line.
+  const boxes=await first.evaluate(card=>{
+   const result={};
+   const walker=document.createTreeWalker(card,NodeFilter.SHOW_TEXT);
+   for(let node;node=walker.nextNode();){
+    for(const [key,pattern] of Object.entries({name:/合成标的01/,code:/600000/,remove:/移除/,price:/10\.00(?!%)/,yield:/10\.00%/})){
+     const match=node.data.match(pattern);if(!match)continue;
+     const range=document.createRange();range.setStart(node,match.index);range.setEnd(node,match.index+match[0].length);
+     const {top,bottom,left,right}=range.getBoundingClientRect();result[key]={top,bottom,left,right,color:getComputedStyle(node.parentElement).color};
+    }
+   }
+   return result;
+  });
+  const {name,code,remove,price,yield:rate}=boxes;
+  const aligned=(...items)=>items.every(Boolean)&&Math.max(...items.map(r=>r.top))<Math.min(...items.map(r=>r.bottom));
+  verify('Part1: identity and action share first line; price and yield share second',aligned(name,code,remove)&&aligned(price,rate)&&Math.max(name.bottom,code.bottom,remove.bottom)<=Math.min(price.top,rate.top)+1&&price.right<=rate.left,boxes);
+  const rgb=rate?.color.match(/\d+/g)?.map(Number);
+  verify('Part1: yield is orange',rgb&&rgb[0]>rgb[1]&&rgb[1]>rgb[2]+30&&rgb[1]>55&&rgb[0]>150,rate);
+
   const toggle=page.locator('#dashboardRefreshSummary'),details=page.locator('#dashboardRefreshDetails');
   const initial=await details.isVisible();await toggle.click();verify('health details toggle',await details.isVisible()!==initial);
   await desktopLayout(page,'health toggled');await toggle.click();verify('health details toggle back',await details.isVisible()===initial);
@@ -181,7 +205,7 @@ async function main(){
  assert.deepEqual(await page.locator('.tab').evaluateAll(nodes=>nodes.map(n=>n.dataset.tab)),tabs);
  await stripState(page,'signed-out',true);
  check('signed out starts without private reads',calls.length===0);
- check('ordinary route has no real-looking private rows',await page.locator('#watchlistBody tr').count()===0);
+ check('ordinary route has no real-looking private rows',await page.locator('#holdingList [data-watchlist-code]').count()===0);
  await page.locator('[data-tab=holdings]').click();
  check('signed-out private tab opens login',await page.locator('#loginDialog').evaluate(x=>x.open));
  await page.locator('#loginUsername').fill('synthetic');await page.locator('#loginPassword').fill('fixture-only');
@@ -201,14 +225,25 @@ async function main(){
  await stripState(page,'ready',false);
  check('reload restores session and rereads holdings',calls.filter(n=>n==='personal_get_part1').length>reads);
  check('Part1 removes portfolio overview and cost form',await page.locator('#summaryCards,#addShares,#addCost').count()===0);
- check('real middle BOLL is ready',await page.locator('[data-watchlist-code="600000"]').innerText().then(t=>t.includes('BOLL已就绪')));
- check('mid-only is not ready',await page.evaluate(()=>{const b=market.stocks[0].weeklyBoll;market.stocks[0].weeklyBoll={asOf:b.asOf,lower:b.lower,mid:b.middle,upper:b.upper};const ok=watchlistDataStatus('600000',2).tone==='warning';market.stocks[0].weeklyBoll=b;return ok;}));
+ const card=code=>page.locator(`[data-watchlist-code="${code}"]`);
+ const cardText=async code=>(await card(code).innerText()).replace(/\s/g,'');
+ check('Part1 omits Part2/3 statuses and dates',!/Part\s*[23]|BOLL|股息网格|已就绪|2026-09-10/i.test(await page.locator('#holdingList').innerText()));
+ check('Part1: a missing basis leaves the known price',/11\.00.*待采集/.test(await cardText('600001'))&&!/\d%/.test(await cardText('600001')));
+ check('Part1: zero dividend is not missing',/12\.00.*0\.00%/.test(await cardText('600002'))&&!/待采集/.test(await cardText('600002')));
+ const missingQuote=await cardText('600003');
+ verify('Part1: missing quote has two placeholders but only one collection hint',/最新价.*—.*股息率.*—/.test(missingQuote)&&missingQuote.match(/待采集/g)?.length===1,missingQuote);
+ const unavailable=await page.evaluate(()=>{
+  const saved=market,loaded=marketLoaded;
+  try{market={stocks:[],events:[]};marketLoaded=false;renderHoldings();return [...document.querySelectorAll('[data-watchlist-code]')].map(e=>e.innerText.replace(/\s/g,''));}
+  finally{market=saved;marketLoaded=loaded;renderHoldings();}
+ });
+ verify('Part1: unreadable snapshot is not per-stock missing data',unavailable.length===8&&unavailable.every(t=>/最新价.*—.*股息率.*—/.test(t)&&!t.includes('待采集')),unavailable);
  await page.locator('#stockSearch').fill('hczj');
  await page.locator('[data-pick="600008"]').click();
  await page.locator('#showAdd').click();
  check('search add remains draft',await page.evaluate(()=>trackedStocks.length===8&&watchlistDraft.length===9));
  await page.locator('[data-delete-watchlist="600000"]').click();
- check('removal is reversible draft',await page.locator('[data-watchlist-code="600000"]').evaluate(x=>x.classList.contains('removed')));
+ check('removal is reversible draft',await card('600000').getByRole('button',{name:/撤销/}).isVisible());
  await page.locator('[data-delete-watchlist="600000"]').click();
  await page.locator('#saveChanges').click();
  check('save opens scoped confirmation',await page.locator('#watchlistSaveDialog').evaluate(x=>x.open));
@@ -231,7 +266,7 @@ async function main(){
    }
    check(`${width}px ${tab}: no page overflow`,size.scroll<=size.client);
    check(`${width}px ${tab}: active page visible`,await page.locator(`#${tab}`).isVisible());
-   if(tab==='holdings')check(`${width}px Part1: every removal button is inside the visible card`,await page.evaluate(()=>{const bounds=document.querySelector('#holdingList').getBoundingClientRect();return [...document.querySelectorAll('[data-delete-watchlist]')].every(x=>{const box=x.getBoundingClientRect();return box.right<=bounds.right&&box.left>=bounds.left;});}));
+   if(tab==='holdings')check(`${width}px Part1: every removal button is inside the visible card`,await page.locator('#holdingList [data-watchlist-code]').evaluateAll(cards=>cards.length===9&&cards.every(card=>{const bounds=card.getBoundingClientRect(),box=card.querySelector('button')?.getBoundingClientRect();return box?.width>0&&box.right<=bounds.right+1&&box.left>=bounds.left-1&&box.top>=bounds.top-1&&box.bottom<=bounds.bottom+1;})));
    if(width===390&&tab==='holdings')await page.screenshot({path:path.join(OUT,`${tab}-mobile-synthetic.png`),fullPage:true});
   }
  }
@@ -246,7 +281,7 @@ async function main(){
  await page.evaluate(()=>new Promise(r=>queueMicrotask(r)));
  check('31 idle minutes do not trigger private reads',calls.length===idle);
  await page.locator('#loginButton').click();
- check('sign-out removes private rows',await page.locator('#watchlistBody tr').count()===0);
+ check('sign-out removes private rows',await page.locator('#holdingList [data-watchlist-code]').count()===0);
  check('no private data localStorage writes',await page.evaluate(()=>localStorage.length===0));
  check('no external requests',external.length===0);
  check('no page JavaScript errors',errors.length===0);

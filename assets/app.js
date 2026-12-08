@@ -5,7 +5,7 @@ const SUPABASE_FUNCTIONS_BASE=SUPABASE_URL?`${SUPABASE_URL}/functions/v1`:'';
 let supabaseClient=null,authSession=null,currentUsername='',privateLoadInFlight=null;
 let personalMigrationState=null,personalLoadedParts=new Set(),personalPartLoads=new Map(),personalPartErrors=new Map();
 let market={stocks:[],events:[],updatedAt:null},marketLoaded=false;
-const FRONTEND_VERSION='20261208-part2-2';
+const FRONTEND_VERSION='20261208-part1-3';
 let refreshHealth=null,refreshHealthReadFailed=false;
 let personalOperationGeneration=0;
 let newsMemory={items:[],updatedAt:null,lastScanAt:null};
@@ -128,16 +128,6 @@ function resetWatchlistDraft(){
   watchlistMessage='';
   selectedCandidate=null;
 }
-function watchlistDataStatus(code,part){
-  const item=market.stocks.find(row=>row.code===code);
-  if(!item)return {label:'待数据更新',tone:'warning'};
-  if(part===2){
-    const b=item.weeklyBoll;
-    return b&&b.asOf&&['lower','middle','upper'].every(key=>Number.isFinite(b[key]))?{label:'BOLL已就绪',tone:'good',note:b.asOf}:{label:'待BOLL更新',tone:'warning'};
-  }
-  const amount=forwardGridDividend(stock(code));
-  return amount!==null?{label:forwardGridSource(stock(code)).includes('近12个月')?'已实施口径':'前瞻口径',tone:'good',note:amount===0?'已确认无现金分红':'依据见 Part 3'}:{label:'分红待核实',tone:'warning'};
-}
 function renderHoldings(){
   const historyState=privateHistoryStatusHtml('holdings','Part 1 自选股');
   const ready=!!authSession&&personalLoadedParts.has('holdings');
@@ -159,14 +149,19 @@ function renderHoldings(){
   if(watchlistDraft===null||watchlistBase===null)resetWatchlistDraft();
   const {added,removed}=watchlistChanges(),dirty=!!(added.length||removed.length);
   const rowItems=[...watchlistBase,...added].sort((a,b)=>a.code.localeCompare(b.code));
-  const pill=(state,part)=>`<span class="unified-pill ${state.tone}">${escapeHtml(state.label)}</span>${state.note?`<small class="unified-note">${escapeHtml(state.note)}</small>`:''}`;
-  const rows=rowItems.map(item=>{
+  const cards=rowItems.map(item=>{
     const isAdded=added.some(row=>row.code===item.code),isRemoved=removed.some(row=>row.code===item.code);
-    const staged=isAdded?{label:'保存后纳入',tone:'warning'}:isRemoved?{label:'保存后移除',tone:'neutral'}:null;
     const marketCode=catalog.find(row=>row.code===item.code)?.market;
-    return `<tr data-watchlist-code="${escapeHtml(item.code)}" class="${isAdded?'added':isRemoved?'removed':''}"><td><div class="unified-stock"><span class="unified-avatar">${escapeHtml(item.name.slice(0,1))}</span><span><b>${escapeHtml(item.name)}${isAdded?'<em>新增</em>':isRemoved?'<em>待移除</em>':''}</b><small>${escapeHtml(item.code)}${marketCode?`.${escapeHtml(marketCode)}`:''}</small></span></div></td><td data-label="Part 2">${pill(staged||watchlistDataStatus(item.code,2))}</td><td data-label="Part 3">${pill(staged||watchlistDataStatus(item.code,3))}</td><td><button type="button" class="unified-row-op" data-delete-watchlist="${escapeHtml(item.code)}" ${busy?'disabled':''}>${isRemoved?'撤销':'移除'}</button></td></tr>`;
+    const code=escapeHtml(item.code),name=escapeHtml(item.name),s=marketLoaded?stock(item.code):null;
+    const hasPrice=Number.isFinite(s?.price)&&s.price>0,rate=hasPrice?bollYield(s):null;
+    const priceText=hasPrice?money(s.price):'—';
+    const yieldText=rate!==null?`${rate.toFixed(2)}%`:marketLoaded?'— <small>待采集</small>':'—';
+    return `<li class="unified-card ${isAdded?'added':isRemoved?'removed':''}" data-watchlist-code="${code}">
+      <div class="unified-card-head"><b title="${name}">${name}</b><small>${code}${marketCode?`.${escapeHtml(marketCode)}`:''}</small>${isAdded?'<em>新增</em>':isRemoved?'<em>待移除</em>':''}<button type="button" class="unified-row-op" data-delete-watchlist="${code}" ${busy?'disabled':''}>${isRemoved?'撤销':'移除'}</button></div>
+      <div class="unified-quotes"><span>最新价 <b>${priceText}</b></span><span>股息率 <b>${yieldText}</b></span></div>
+    </li>`;
   }).join('');
-  $('#holdingList').innerHTML=`<div class="unified-table-wrap"><table class="unified-table"><thead><tr><th>自选股票</th><th>Part 2 · 周BOLL</th><th>Part 3 · 股息网格</th><th>操作</th></tr></thead><tbody id="watchlistBody">${rows||'<tr><td colspan="4">当前清单为空，请搜索添加股票。</td></tr>'}</tbody></table></div>`;
+  $('#holdingList').innerHTML=cards?`<ul id="watchlistBody" aria-label="自选股票">${cards}</ul>`:'<p class="muted">当前清单为空，请搜索添加股票。</p>';
   $('#changeTitle').textContent=watchlistSaving?'正在保存并核对…':busy?'正在读取清单…':dirty?'有未保存变更':'当前清单已保存';
   $('#changeDetail').textContent=watchlistMessage||[added.length?'新增：'+added.map(x=>x.name).join('、'):'',removed.length?'移除：'+removed.map(x=>x.name).join('、'):''].filter(Boolean).join('；')||'可继续搜索添加，或移除不再关注的股票。';
   $('#cancelChanges').disabled=!dirty||busy;

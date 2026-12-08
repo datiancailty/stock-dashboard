@@ -3,28 +3,25 @@
 .unified-actions, .unified-scope, .unified-search, .unified-footer { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
 .unified-scope, .unified-search, .unified-footer { margin:10px 0; padding:9px 12px; border:1px solid var(--line); border-radius:12px; background:var(--soft) }
 .unified-scope > b, .unified-footer > div:first-child { margin-right:auto }
-.unified-scope > span, .unified-pill { border-radius:99px; padding:3px 9px; background:#f1ece4; color:#534a41; font-size:12.5px; font-weight:600 }
+.unified-scope > span { border-radius:99px; padding:3px 9px; background:#f1ece4; color:#534a41; font-size:12.5px; font-weight:600 }
 .unified-search { align-items:flex-start }
 .unified-search .search-box { flex:1 1 200px; max-width:420px; min-width:0 }
 .unified-search input { width:100%; border:1px solid var(--line); border-radius:9px; padding:8px 12px; background:white; font-size:14px }
-.unified-search small, .unified-footer small, .unified-sync small, .unified-note, .unified-safety { display:block; color:var(--muted); font-size:12.5px; overflow-wrap:anywhere }
+.unified-search small, .unified-footer small, .unified-sync small, .unified-safety { display:block; color:var(--muted); font-size:12.5px; overflow-wrap:anywhere }
 .unified-search > .muted { margin-left:auto; align-self:center; font-size:13.5px }
 .unified-search .suggestions { z-index:30; top:39px; left:0; right:0 }
-.unified-table { display:block; width:100%; min-width:0 }
-.unified-table thead { display:none }
-#watchlistBody { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px }
-#watchlistBody tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; position:relative; border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:white }
-#watchlistBody td { min-width:0; padding:0; border:0; overflow-wrap:anywhere; white-space:normal }
-#watchlistBody td:first-child { grid-column:1/-1; padding-right:50px }
-#watchlistBody td[data-label] { border-top:1px dashed var(--line); padding-top:5px }
-#watchlistBody td[data-label]::before { content:attr(data-label); display:block; color:var(--muted); font-size:12.5px }
-#watchlistBody td:last-child:not(:first-child) { position:absolute; top:8px; right:12px }
-.unified-stock { display:flex; align-items:center; gap:8px }
-.unified-stock b { font-size:16px }.unified-stock small { display:block; color:var(--muted); font-size:13px }
-.unified-avatar { display:none }.unified-stock em { margin-left:5px; color:var(--accent); font-size:12.5px }
-.unified-pill { display:inline-block; max-width:100% }.unified-pill.good { color:var(--green); background:#e7f6ee }.unified-pill.warning { color:#85551a; background:#fff2dd }.unified-pill.error { color:var(--red); background:#fdeceb }
-.unified-row-op { border:0; border-radius:6px; padding:5px 7px; background:none; color:var(--red); font-size:13px; cursor:pointer }
-.unified-row-op:hover { background:#fdeceb } #watchlistBody .added { background:#fff9f3 } #watchlistBody .removed { background:#f7f6f3 } #watchlistBody .removed .unified-stock b { text-decoration:line-through }
+#watchlistBody { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; list-style:none; padding:0; margin:0 }
+.unified-card { min-width:0; border:1px solid var(--line); border-radius:10px; padding:7px 10px; background:white }
+.unified-card-head, .unified-quotes { display:flex; align-items:center; gap:5px }
+.unified-card-head b { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:15px }
+.unified-card-head small, .unified-quotes { color:var(--muted); font-size:12px }
+.unified-card-head em { color:var(--accent); font-size:12px; font-style:normal; white-space:nowrap }
+.unified-row-op { margin-left:auto; border:0; border-radius:6px; padding:4px 6px; background:none; color:var(--red); font-size:12px; white-space:nowrap; cursor:pointer }
+.unified-row-op:hover { background:#fdeceb }
+.unified-card.added { background:#fff9f3 }.unified-card.removed { background:#f7f6f3 }.unified-card.removed .unified-card-head b { text-decoration:line-through }
+.unified-quotes { margin-top:4px; justify-content:space-between; font-variant-numeric:tabular-nums }
+.unified-quotes span { white-space:nowrap }.unified-quotes b { color:var(--ink); font-size:14px }
+.unified-quotes small { color:var(--muted); font-size:11px; font-weight:normal }.unified-quotes span:last-child b { color:var(--accent) }
 .unified-sync { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
 .unified-sync > div { padding:8px 12px; border:1px solid var(--line); border-radius:10px }
 .unified-safety { margin-bottom:0 }.unified-save-dialog { max-width:530px; width:calc(100% - 32px) }

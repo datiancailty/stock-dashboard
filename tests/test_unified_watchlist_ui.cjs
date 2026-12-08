@@ -61,13 +61,28 @@ test('Part3 shows compact selected components with one latest basis timestamp',a
   assert.doesNotMatch(document.querySelector('#gridBasisUpdatedAt').textContent,/20:30:00/);
 });
 
-test('BOLL readiness requires real lower/middle/upper and rejects mid-only',async t=>{
+test('Part1 separates latest quote and dividend yield, including missing and zero',async t=>{
   const {run,document}=await app(t);
-  assert.equal(run("watchlistDataStatus('600000',2).tone"),'good');
-  run('renderHoldings();');
-  assert.match(document.querySelector('[data-watchlist-code="600000"]').textContent,/BOLL已就绪/);
-  run('market.stocks[0].weeklyBoll.mid=10;delete market.stocks[0].weeklyBoll.middle;');
-  assert.equal(run("watchlistDataStatus('600000',2).tone"),'warning');
+  const text=code=>document.querySelector(`[data-watchlist-code="${code}"]`).textContent.replace(/\s/g,'');
+  run('renderHoldings()');
+  assert.match(text('600000'),/最新价¥10\.00股息率10\.00%/);
+  assert.doesNotMatch(text('600000'),/待采集/);
+  assert.doesNotMatch(document.querySelector('#holdingList').textContent,/Part\s*[23]|BOLL|股息网格|已就绪|2026-09-10/i);
+  assert.match(text('000001'),/最新价¥20\.00.*股息率.*—/,'available price survives missing basis');
+  assert.equal(text('000001').match(/待采集/g)?.length,1);
+  assert.doesNotMatch(text('000001'),/\d%/);
+  run('market.stocks[0].confirmedBasis.amount=0;renderHoldings()');
+  assert.match(text('600000'),/最新价¥10\.00股息率0\.00%/);
+  assert.doesNotMatch(text('600000'),/待采集/);
+  run('market.stocks[0].price=null;renderHoldings()');
+  assert.match(text('600000'),/最新价.*—.*股息率.*—/);
+  assert.equal(text('600000').match(/待采集/g)?.length,1);
+  assert.doesNotMatch(text('600000'),/0\.00/);
+  run('marketLoaded=false;market.stocks=[];renderHoldings()');
+  for(const code of ['600000','000001']){
+    assert.match(text(code),/最新价.*—.*股息率.*—/);
+    assert.doesNotMatch(text(code),/待采集/);
+  }
 });
 
 test('Part1 edits a compact draft without changing any saved Part or VPS',async t=>{
@@ -77,18 +92,18 @@ test('Part1 edits a compact draft without changing any saved Part or VPS',async 
   assert.equal(document.querySelector('#summaryCards'),null);
   assert.equal(document.querySelector('#addShares'),null);
   assert.equal(document.querySelector('#addCost'),null);
-  assert.equal(document.querySelectorAll('#watchlistBody tr').length,2);
+  assert.equal(document.querySelectorAll('#holdingList [data-watchlist-code]').length,2);
   assert.doesNotMatch(document.querySelector('#holdingList').textContent,/当前持仓|成本|市值/);
   document.querySelector('#stockSearch').value='合成丙';
   await run('addWatchlistItem()');
   assert.equal(run('trackedStocks.length'),2,'draft does not replace saved membership');
-  assert.equal(document.querySelectorAll('#watchlistBody tr').length,3);
-  assert.match(document.querySelector('#watchlistBody').textContent,/保存后纳入/);
+  assert.equal(document.querySelectorAll('#holdingList [data-watchlist-code]').length,3);
+  assert.match(document.querySelector('[data-watchlist-code="600001"]').textContent,/新增/);
   await assert.rejects(run('addWatchlistItem()'),/选择|清单/);
   await run("deleteWatchlistItem('600000')");
-  assert.match(document.querySelector('#watchlistBody').textContent,/待移除/);
+  assert.match(document.querySelector('#holdingList').textContent,/待移除/);
   document.querySelector('#cancelChanges').click();
-  assert.equal(document.querySelectorAll('#watchlistBody tr').length,2);
+  assert.equal(document.querySelectorAll('#holdingList [data-watchlist-code]').length,2);
   assert.equal(calls.length,0,'draft controls never call a writer or provider');
   assert.equal(document.querySelector('#saveChanges').disabled,true);
 });
@@ -144,11 +159,11 @@ test('Part1 follows new cloud membership when clean but preserves an unsaved dra
   const {run,document}=await app(t);
   run('renderHoldings();');
   run(`applyPersonalPart('holdings',{watchlist:[{code:'600000',name:'合成甲'},{code:'600001',name:'合成丙'}]});renderHoldings();`);
-  assert.match(document.querySelector('#watchlistBody').textContent,/合成丙/);
-  assert.doesNotMatch(document.querySelector('#watchlistBody').textContent,/合成乙/);
+  assert.match(document.querySelector('#holdingList').textContent,/合成丙/);
+  assert.doesNotMatch(document.querySelector('#holdingList').textContent,/合成乙/);
   await run("deleteWatchlistItem('600001')");
   run(`applyPersonalPart('holdings',{watchlist:[{code:'600000',name:'合成甲'},{code:'000001',name:'合成乙'}]});renderHoldings();`);
-  assert.match(document.querySelector('#watchlistBody').textContent,/待移除/);
+  assert.match(document.querySelector('#holdingList').textContent,/待移除/);
   assert.equal(run('watchlistChanges().removed[0].code'),'600001');
 });
 
@@ -172,7 +187,7 @@ test('stale cloud list blocks writes, keeps draft and can be safely reread',asyn
   assert.match(document.querySelector('#changeDetail').textContent,/云端清单已变化/);
   assert.equal(run('watchlistChanges().added.length'),1);
   await document.querySelector('#refreshWatchlist').onclick();
-  assert.match(document.querySelector('#watchlistBody').textContent,/他端修改/);
+  assert.match(document.querySelector('#holdingList').textContent,/他端修改/);
   assert.equal(run('watchlistChanges().added.length'),0);
 });
 

@@ -53,6 +53,18 @@ class RefreshTests(unittest.TestCase):
    status,category={'news':('ok','unknown_error'),'forward':('error','stage_timeout')}.get(name,('ok','complete'))
    expected.append(f'[stage] {name} status={status} category={category} elapsed=1.0s')
   self.assertEqual(err.getvalue().splitlines(),expected)
+ def test_forward_asof_only_for_verified_full_publication(self):
+  import subprocess
+  m=self.module(); stamp='2026-12-13T16:17:00+08:00'
+  good={'status':'ok','published':True,'readbackVerified':True,'skippedCount':0,'asOf':stamp}
+  for changes in ({},{'readbackVerified':False},{'skippedCount':1},{'published':False},
+                  {'asOf':stamp+' private'},{'asOf':None}):
+   child=subprocess.CompletedProcess([],0,json.dumps({**good,**changes}), '')
+   with self.subTest(changes=changes),patch.object(m,'_run_child',return_value=child):
+    out=m.run_stage('forward',[],True)
+    self.assertEqual(out.get('asOf'),None if changes else stamp)
+    self.assertEqual(out['published'],changes.get('published',True))
+    self.assertNotIn('asOf',m.run_stage('news',[],True))
  def test_only_retained_forward_exposes_whitelisted_step_and_raw(self):
   import io,subprocess
   m=self.module()

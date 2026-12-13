@@ -177,7 +177,7 @@ class SyncTests(unittest.TestCase):
     adapter.safe_curl_json.side_effect=[empty]*pages+[error]
     adapter.fetch_notice_page.side_effect=error
     with self.assertRaises(self.mod.SyncError) as raised:
-     self.mod.collect_confirmed([{'code':'600938'}],datetime.fromisoformat(ASOF),public_adapter=adapter)
+     self.mod.collect_confirmed([{'code':'600938'}],datetime.fromisoformat(ASOF),public_adapter=adapter,official_codes=('600938',))
     self.assertIs(raised.exception,error);self.assertEqual(getattr(error,'step',None),step)
  def test_index_shape_and_local_io_errors_propagate(self):
   for category in ('official_notice_response_shape_invalid','official_notice_local_io_failed'):
@@ -441,6 +441,25 @@ class SyncTests(unittest.TestCase):
   result=confirmed.build_confirmed_records(rows,STOCKS,ASOF,coverage=meta['confirmedCoverage'],notices=docs,payment_rows=meta['paymentRows'])[0]
   self.assertEqual(result['amount'],.47881)
   self.assertTrue(any('reportName=RPT_F10_DIVIDEND_MAIN' in u and 'securities/api/' in u for u in urls))
+ def test_default_confirmed_batch_including_600938_uses_only_table_and_f10(self):
+  from test_confirmed_dividend_basis import row as paid_row
+  import confirmed_dividend_basis as confirmed
+  stocks=[{'code':str(600000+i)} for i in range(27)]+[{'code':'600938'}]
+  table=[dict(paid_row(),SECURITY_CODE=s['code'],SECUCODE=s['code']+'.SH') for s in stocks]
+  table.append(dict(paid_row('2026-06-30','2026-10-16','8.1324','2026-10-09'),SECURITY_CODE='600938',SECUCODE='600938.SH'))
+  payments=[dict(r,ASSIGN_PROGRESS='实施方案',PAY_CASH_DATE=r['EX_DIVIDEND_DATE'],
+                 IMPL_PLAN_PROFILE='10派'+r['PRETAX_BONUS_RMB']+'元') for r in table]
+  adapter=Mock()
+  adapter.safe_curl_json.side_effect=[{'success':True,'result':{'data':data,'pages':1,'count':len(data)}} for data in (table,payments)]
+  adapter.fetch_notice_page.side_effect=self.mod.SyncError('official_notice_transport_failed')
+  rows,docs,meta=self.mod.collect_confirmed(stocks,datetime.fromisoformat('2026-12-13T16:17:00+08:00'),public_adapter=adapter)
+  adapter.fetch_notice_page.assert_not_called()
+  self.assertEqual((adapter.safe_curl_json.call_count,meta['indexPages'],docs),(2,0,[]))
+  records=confirmed.build_confirmed_records(rows,stocks,meta['asOf'],coverage=meta['confirmedCoverage'],notices=docs,payment_rows=meta['paymentRows'])
+  self.assertEqual(sum(r['status']=='ready' for r in records),28)
+  oil=next(r for r in records if r['code']=='600938')
+  self.assertEqual(oil['amount'],1.29205)
+  self.assertEqual([(v['paymentDate'],v['amount']) for v in oil['components']],[('2026-07-10',.47881),('2026-10-16',.81324)])
  def test_structured_confirmed_default_does_not_require_generic_notice_fulltext(self):
   from test_confirmed_dividend_basis import row as paid_row
   r=paid_row()

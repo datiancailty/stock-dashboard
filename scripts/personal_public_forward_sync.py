@@ -246,14 +246,14 @@ def collect(stocks,now):
  save('normalized-inputs.json',{'rows':rows,'reports':reports,'stocks':stocks,'metadata':metadata})
  return rows,reports,metadata
 
-def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600938',)):
+def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=()):
  """Read-only independent candidate inputs; NEVER calls auth/writers or saves files.
 
  Full provider distribution history, not a fiscal-date or ex-date cutoff, is
  required: an old fiscal dividend can be paid late inside the current window.
- Only requested official_codes (default: 600938 A-share currency audit) get
- bounded current-window notice scans; ordinary candidates use the two complete
- structured reports, never claim full-text verification. Partial pages abort.
+ Daily refresh uses the two complete structured reports for every stock.
+ Only explicit official_codes request an additional full-text audit.
+ Partial pages abort.
  Return rows, implementation documents, metadata. The caller supplies
  metadata['confirmedCoverage'] to build_confirmed_records(); no RPC is assumed.
  """

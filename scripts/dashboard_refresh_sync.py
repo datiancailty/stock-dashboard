@@ -75,6 +75,11 @@ def run_stage(name,args,publish,*,access_token=None):
    skipped=payload['skippedCount']
    if type(skipped) is not int or not 0<=skipped<=50:raise ValueError()
    out['skippedCount']=skipped
+   # The batch timestamp describes every forward record only without skips.
+   if ok and published and payload.get('readbackVerified') is True and skipped==0:
+    stamp=payload.get('asOf')
+    if isinstance(stamp,str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+08:00',stamp):
+     out['asOf']=stamp
   if 'readbackVerified' in payload or 'verified' in payload:
    out['readbackVerified']=payload.get('readbackVerified') is True or payload.get('verified') is True
   source=payload.get('source')

@@ -67,7 +67,10 @@ def run_stage(name,args,publish,*,access_token=None):
    old=datetime.fromisoformat(stamp.replace('Z','+00:00'))
    if old.tzinfo is None or old>datetime.now(BJ):raise ValueError()
   out={'status':'skipped' if retained else 'ok' if ok else 'error','category':category,'published':None if category=='forward_rpc_result_unknown' else published}
-  if retained:out.update(retainedPrevious=True,retainedAsOf=stamp)
+  if retained:
+   from personal_dividend_refresh_sync import forward_diagnostics
+   out.update(retainedPrevious=True,retainedAsOf=stamp)
+   out.update(forward_diagnostics(payload.get('failedStep'),payload.get('rawCategory')))
   if name=='forward' and 'skippedCount' in payload:
    skipped=payload['skippedCount']
    if type(skipped) is not int or not 0<=skipped<=50:raise ValueError()
@@ -125,7 +128,11 @@ def run_refresh(publish=False,health_reporter=None):
   stage=stages[name];category=stage.get('category')
   if category not in ('stage_timeout','stage_failed','stage_response_or_execution_failed','forward_rpc_result_unknown'):
    category=error_category(category)
-  print(f"[stage] {name} status={stage['status']} category={category} elapsed={elapsed:.1f}s",file=sys.stderr,flush=True)
+  detail=''
+  if name=='forward':
+   if 'failedStep' in stage:detail+=f" step={stage['failedStep']}"
+   if 'rawCategory' in stage:detail+=f" raw={stage['rawCategory']}"
+  print(f"[stage] {name} status={stage['status']} category={category} elapsed={elapsed:.1f}s{detail}",file=sys.stderr,flush=True)
   if health_reporter is not None:health_reporter.stage(name,stages[name])
  complete=all(s['status']=='ok' for s in stages.values())
  published=publish and complete and all(s.get('published') is True for s in stages.values())

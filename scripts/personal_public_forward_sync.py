@@ -1,6 +1,7 @@
 """Public-source dividend collectors; source snapshots are private local evidence."""
 from __future__ import annotations
 import json,os,re,hashlib,stat
+from contextlib import contextmanager
 from datetime import datetime,date
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +15,15 @@ FORWARD_WORKERS=3
 BJ=ZoneInfo('Asia/Shanghai')
 ROOT=Path(__file__).resolve().parents[1]
 EVIDENCE_ROOT=Path.home()/'.hermes/workspace/stock-dashboard-private-runtime'
+NOTICE_SKIP_CATEGORIES=('official_notice_transport_failed','official_notice_response_failed')
+
+@contextmanager
+def _collection_step(step):
+ # Preserve the original exception and classification, including worker failures.
+ try:yield
+ except Exception as error:
+  setattr(error,'step',step)
+  raise
 
 def _private_evidence_root():
  root=runtime_dir() or EVIDENCE_ROOT
@@ -39,23 +49,24 @@ def collect(stocks,now):
  # Two complete fiscal years cover the prior annual payment during Q1.
  flt='(SECURITY_CODE in ('+','.join('"'+c+'"' for c in sorted(codes))+f"))(REPORT_DATE>='{now.year-2}-01-01')"
  rows=[];pages=None;total=None;seen=set()
- for page in range(1,11):
-  params={'reportName':'RPT_SHAREBONUS_DET','columns':'ALL','pageNumber':page,'pageSize':100,'sortColumns':'REPORT_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'WEB','client':'WEB','filter':flt}
-  payload=adapter.safe_curl_json('https://datacenter-web.eastmoney.com/api/data/v1/get?'+urlencode(params))
-  save(f'dividends-{page:02}.json',{'request':params,'response':payload})
-  result=payload.get('result') or {}
-  if payload.get('success') is not True or not isinstance(result.get('data'),list):raise ValueError('forward_basis_public_provider_failed')
-  if page==1:pages=result.get('pages');total=result.get('count')
-  if (type(pages) is not int or not 1<=pages<=10 or type(total) is not int or not 1<=total<=1000
-      or result.get('pages')!=pages or result.get('count')!=total):raise ValueError('forward_basis_public_pagination_invalid')
-  batch=result['data']
-  if len(batch)!=(100 if page<pages else total-100*(pages-1)):raise ValueError('forward_basis_public_page_incomplete')
-  for row in batch:
-   identity=(row.get('SECURITY_CODE'),row.get('REPORT_DATE'),row.get('NOTICE_DATE'))
-   if identity in seen:raise ValueError('forward_basis_public_duplicate_row')
-   seen.add(identity);rows.append(row)
-  if page==pages:break
- if len(rows)!=total or {r.get('SECURITY_CODE') for r in rows}!=codes:raise ValueError('forward_basis_public_coverage_incomplete')
+ with _collection_step('forward_table'):
+  for page in range(1,11):
+   params={'reportName':'RPT_SHAREBONUS_DET','columns':'ALL','pageNumber':page,'pageSize':100,'sortColumns':'REPORT_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'WEB','client':'WEB','filter':flt}
+   payload=adapter.safe_curl_json('https://datacenter-web.eastmoney.com/api/data/v1/get?'+urlencode(params))
+   save(f'dividends-{page:02}.json',{'request':params,'response':payload})
+   result=payload.get('result') or {}
+   if payload.get('success') is not True or not isinstance(result.get('data'),list):raise ValueError('forward_basis_public_provider_failed')
+   if page==1:pages=result.get('pages');total=result.get('count')
+   if (type(pages) is not int or not 1<=pages<=10 or type(total) is not int or not 1<=total<=1000
+       or result.get('pages')!=pages or result.get('count')!=total):raise ValueError('forward_basis_public_pagination_invalid')
+   batch=result['data']
+   if len(batch)!=(100 if page<pages else total-100*(pages-1)):raise ValueError('forward_basis_public_page_incomplete')
+   for row in batch:
+    identity=(row.get('SECURITY_CODE'),row.get('REPORT_DATE'),row.get('NOTICE_DATE'))
+    if identity in seen:raise ValueError('forward_basis_public_duplicate_row')
+    seen.add(identity);rows.append(row)
+   if page==pages:break
+  if len(rows)!=total or {r.get('SECURITY_CODE') for r in rows}!=codes:raise ValueError('forward_basis_public_coverage_incomplete')
  # The bounded scan proves absence of newer reports; the calendar only sets
  # a search window, never a synthetic fiscal slot. Unproven coverage aborts.
  cutoff=date(now.year-2,1,1);selected=[];index_count=0;excluded_future=0;index_coverage={}
@@ -68,7 +79,7 @@ def collect(stocks,now):
   for page in range(1,21):
    try:data=adapter.fetch_notice_page(stock['code'],page)
    except SyncError as error:
-    if error.category not in ('official_notice_transport_failed','official_notice_response_failed'):raise
+    if error.category not in NOTICE_SKIP_CATEGORIES:raise
     # An incomplete index cannot select documents, even from earlier pages.
     return None
    save(f'index-{stock["code"]}-{page:02}.json',data)
@@ -140,7 +151,7 @@ def collect(stocks,now):
                                 'latestAnnualReportYear':max(annual_years) if annual_years else None}
   return latest,coverage,future_rows,other_rows
  skipped=set()
- with ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
+ with _collection_step('forward_index'), ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
   for stock,result in zip(stocks,pool.map(scan_index,stocks)):
    code=stock['code']
    if result is None:
@@ -158,7 +169,7 @@ def collect(stocks,now):
     emit('forward_content_start',code=item['code'],article=item['id'],page=page,phase=phase)
     try:payload=adapter.safe_curl_json(url)
     except SyncError as error:
-     if error.category!='official_notice_transport_failed':raise
+     if error.category not in NOTICE_SKIP_CATEGORIES:raise
      phase='transport_retry'
      continue
     suffix='-retry' if attempt else ''
@@ -206,25 +217,26 @@ def collect(stocks,now):
                 'collection':doc['collection']}
   return doc,None
  reports=[]
- with ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
-  pending=[pool.submit(fetch_document,item) for item in selected]
-  # Apply outcomes in selection order, including the whole-code skip boundary.
-  for item,future in zip(selected,pending):
-   if item['code'] in skipped:
-    future.cancel();continue
-   doc,excluded=future.result()
-   if excluded is not None:excluded_other.append(excluded)
-   elif doc is not None:reports.append(doc)
-   else:skipped.add(item['code'])
- reports=[doc for doc in reports if doc['code'] not in skipped]
- rows=[row for row in rows if basis.table_row_code(row) not in skipped]
- # Excluded subsidiary reports cannot establish the parent's latest-period
- # coverage or make absence of its own summary look like a completed scan.
- for code,coverage in index_coverage.items():
-  if code in skipped:continue
-  if not any(d['code']==code and d['fiscalYear']==coverage['latestInterimSummaryYear']
-             and re.search(r'(?:半年度|中期)报告摘要',basis.compact(d['title'])) for d in reports):
-   raise ValueError('forward_basis_public_report_coverage_incomplete')
+ with _collection_step('forward_doc'):
+  with ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
+   pending=[pool.submit(fetch_document,item) for item in selected]
+   # Apply outcomes in selection order, including the whole-code skip boundary.
+   for item,future in zip(selected,pending):
+    if item['code'] in skipped:
+     future.cancel();continue
+    doc,excluded=future.result()
+    if excluded is not None:excluded_other.append(excluded)
+    elif doc is not None:reports.append(doc)
+    else:skipped.add(item['code'])
+  reports=[doc for doc in reports if doc['code'] not in skipped]
+  rows=[row for row in rows if basis.table_row_code(row) not in skipped]
+  # Excluded subsidiary reports cannot establish the parent's latest-period
+  # coverage or make absence of its own summary look like a completed scan.
+  for code,coverage in index_coverage.items():
+   if code in skipped:continue
+   if not any(d['code']==code and d['fiscalYear']==coverage['latestInterimSummaryYear']
+              and re.search(r'(?:半年度|中期)报告摘要',basis.compact(d['title'])) for d in reports):
+    raise ValueError('forward_basis_public_report_coverage_incomplete')
  # Complete for every non-skipped code; skips are not fresh observations.
  metadata={'skippedCodes':sorted(skipped),'startedAt':started_at,'completedAt':datetime.now(BJ).isoformat(),
            'excludedOtherIssuerIndexRows':len(excluded_other),'excludedOtherIssuerNotices':excluded_other,
@@ -257,23 +269,24 @@ def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600
   raise ValueError('confirmed_watchlist_invalid')
  flt='(SECURITY_CODE in ('+','.join('"'+c+'"' for c in sorted(codes))+'))'
  rows=[];seen=set();pages=total=None
- for page in range(1,21):
-  params={'reportName':'RPT_SHAREBONUS_DET','columns':'ALL','pageNumber':page,'pageSize':100,
-          'sortColumns':'REPORT_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'WEB','client':'WEB','filter':flt}
-  payload=public_adapter.safe_curl_json('https://datacenter-web.eastmoney.com/api/data/v1/get?'+urlencode(params))
-  result=payload.get('result') or {}
-  if payload.get('success') is not True or not isinstance(result.get('data'),list):raise ValueError('confirmed_public_provider_failed')
-  if page==1:pages,total=result.get('pages'),result.get('count')
-  if (type(pages) is not int or not 0<=pages<=20 or type(total) is not int or not 0<=total<=2000
-      or result.get('pages')!=pages or result.get('count')!=total
-      or pages!=(total+99)//100 or len(result['data'])!=max(0,min(100,total-100*(page-1)))):
-   raise ValueError('confirmed_public_pagination_incomplete')
-  for row in result['data']:
-   if not isinstance(row,dict) or row.get('SECURITY_CODE') not in codes:raise ValueError('confirmed_public_identity_invalid')
-   identity=(row.get('SECURITY_CODE'),row.get('REPORT_DATE'),row.get('NOTICE_DATE'))
-   if identity in seen:raise ValueError('confirmed_public_duplicate_row')
-   seen.add(identity);rows.append(row)
-  if page>=pages:break
+ with _collection_step('confirmed_table'):
+  for page in range(1,21):
+   params={'reportName':'RPT_SHAREBONUS_DET','columns':'ALL','pageNumber':page,'pageSize':100,
+           'sortColumns':'REPORT_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'WEB','client':'WEB','filter':flt}
+   payload=public_adapter.safe_curl_json('https://datacenter-web.eastmoney.com/api/data/v1/get?'+urlencode(params))
+   result=payload.get('result') or {}
+   if payload.get('success') is not True or not isinstance(result.get('data'),list):raise ValueError('confirmed_public_provider_failed')
+   if page==1:pages,total=result.get('pages'),result.get('count')
+   if (type(pages) is not int or not 0<=pages<=20 or type(total) is not int or not 0<=total<=2000
+       or result.get('pages')!=pages or result.get('count')!=total
+       or pages!=(total+99)//100 or len(result['data'])!=max(0,min(100,total-100*(page-1)))):
+    raise ValueError('confirmed_public_pagination_incomplete')
+   for row in result['data']:
+    if not isinstance(row,dict) or row.get('SECURITY_CODE') not in codes:raise ValueError('confirmed_public_identity_invalid')
+    identity=(row.get('SECURITY_CODE'),row.get('REPORT_DATE'),row.get('NOTICE_DATE'))
+    if identity in seen:raise ValueError('confirmed_public_duplicate_row')
+    seen.add(identity);rows.append(row)
+   if page>=pages:break
  # The F10 source actually exposes PAY_CASH_DATE (派息日). It is joined
  # by A-share identity + notice date, not guessed from EX_DIVIDEND_DATE.
  end=moment.date();start=end.replace(year=end.year-1,day=min(end.day,monthrange(end.year-1,end.month)[1]))
@@ -281,80 +294,82 @@ def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=('600
  # report is paginated with a count and includes the same explicit pay field.
  payment_rows=[];cutoffs={c:start.isoformat() for c in codes};payment_seen=set()
  payment_pages=payment_total=None
- for page in range(1,21):
-  params={'reportName':'RPT_F10_DIVIDEND_MAIN','columns':'ALL','pageNumber':page,'pageSize':100,
-          'sortColumns':'NOTICE_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'HSF10','client':'PC','filter':flt}
-  payload=public_adapter.safe_curl_json('https://datacenter.eastmoney.com/securities/api/data/v1/get?'+urlencode(params))
-  data=payload.get('result') or {}
-  if payload.get('success') is not True or not isinstance(data.get('data'),list):raise ValueError('confirmed_public_payment_source_invalid')
-  if page==1:payment_pages,payment_total=data.get('pages'),data.get('count')
-  if (type(payment_pages) is not int or not 0<=payment_pages<=20 or type(payment_total) is not int or not 0<=payment_total<=2000
-      or data.get('pages')!=payment_pages or data.get('count')!=payment_total or payment_pages!=(payment_total+99)//100
-      or len(data['data'])!=max(0,min(100,payment_total-100*(page-1)))):
-   raise ValueError('confirmed_public_payment_pagination_incomplete')
-  for raw in data['data']:
-   code=raw.get('SECURITY_CODE')
-   market='SH' if isinstance(code,str) and code.startswith('6') else 'SZ' if isinstance(code,str) and code.startswith(('0','3')) else 'BJ'
-   if code not in codes or raw.get('SECUCODE')!=code+'.'+market:raise ValueError('confirmed_public_payment_identity_invalid')
-   identity=(code,raw.get('NOTICE_DATE'),raw.get('REPORT_DATE'))
-   if identity in payment_seen:raise ValueError('confirmed_public_payment_duplicate_row')
-   payment_seen.add(identity)
-   payment_rows.append({**raw,'sourceUrl':'https://emweb.securities.eastmoney.com/PC_HSF10/BonusFinancing/Index?type=web&code='+market+code})
-   paid=basis.iso_day(raw.get('PAY_CASH_DATE'),optional=True)
-   if paid and start.isoformat()<paid<=end.isoformat():cutoffs[code]=min(cutoffs[code],basis.iso_day(raw['NOTICE_DATE']))
-  if page>=payment_pages:break
- selected=[];index_count=0
- for code in sorted(codes & set(official_codes)):
-  observed=set();hits=size=None;previous=None
+ with _collection_step('confirmed_f10'):
   for page in range(1,21):
-   data=public_adapter.fetch_notice_page(code,page);index_count+=1
-   notes=data.get('list')
-   if page==1:hits,size=data.get('total_hits'),data.get('page_size')
-   if (type(hits) is not int or hits<0 or type(size) is not int or not 1<=size<=100
-       or data.get('total_hits')!=hits or data.get('page_size')!=size
-       or not isinstance(notes,list) or len(notes)!=max(0,min(size,hits-size*(page-1)))
-       or ('page_index' in data and (type(data['page_index']) is not int or data['page_index']!=page))):
-    raise ValueError('confirmed_public_index_incomplete')
-   for note in notes:
-    stamp=basis.iso_day(str(note.get('notice_date',''))[:10]);aid=note.get('art_code','')
-    if previous is not None and stamp>previous:raise ValueError('confirmed_public_index_order_invalid')
-    previous=stamp
-    if aid in observed or not re.fullmatch(r'AN\d{12,32}',aid):raise ValueError('confirmed_public_index_identity_invalid')
-    observed.add(aid)
-    title=basis.compact(note.get('title',''))
-    if stamp>moment.date().isoformat() or stamp<cutoffs[code] or not re.search(r'(?:分派|派息|分红).*实施公告',title):continue
-    securities=note.get('codes')
-    if not isinstance(securities,list) or code not in {s.get('stock_code') for s in securities if isinstance(s,dict)}:
-     raise ValueError('confirmed_public_index_identity_invalid')
-    if re.search(r'H股公告|港股公告',title):continue
-    selected.append({'code':code,'id':aid,'title':note['title'],'date':stamp,
-                     'indexEvidence':{'page':page,'pageSize':size,'totalHits':hits,'title':note['title'],'security':securities}})
-   if page*size>=hits or (previous is not None and previous<cutoffs[code]):break
-  else:raise ValueError('confirmed_public_index_window_incomplete')
- docs=[]
- for item in selected:
-  pieces=[];receipts=[];count=None
-  for page in range(1,31):
-   payload=public_adapter.safe_curl_json('https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode({'art_code':item['id'],'client_source':'web','page_index':page}))
-   data=payload.get('data') or {}
-   if page==1:count=data.get('page_size')
-   if (payload.get('success')!=1 or data.get('art_code')!=item['id']
-       or item['code'] not in {s.get('stock') for s in data.get('security',[]) if isinstance(s,dict)}
-       or str(data.get('notice_date',''))[:10]!=item['date']
-       or basis.compact(data.get('notice_title'))!=basis.compact(item['title'])
-       or type(count) is not int or not 1<=count<=30 or type(data.get('page_size')) is not int or data['page_size']!=count
-       or ('page_index' in data and (type(data['page_index']) is not int or data['page_index']!=page))
-       or not isinstance(data.get('notice_content'),str) or not data['notice_content'] or data['notice_content'] in pieces):
-    raise ValueError('confirmed_public_notice_incomplete')
-   pieces.append(data['notice_content'])
-   receipts.append({'requestedPage':page,'responsePage':data.get('page_index'),'artCode':item['id'],
-                    'title':data['notice_title'],'date':item['date'],'security':data['security'],
-                    'contentSha256':hashlib.sha256(data['notice_content'].encode()).hexdigest()})
-   if page==count:break
-  docs.append({**item,'pages':pieces,'pageCount':len(pieces),
-               'sourceUrl':f'https://data.eastmoney.com/notices/detail/{item["code"]}/{item["id"]}.html',
-               'collection':{'boundary':'eastmoney_index_and_content_response','apiTextPageCount':count,
-                             'index':item['indexEvidence'],'pages':receipts}})
+   params={'reportName':'RPT_F10_DIVIDEND_MAIN','columns':'ALL','pageNumber':page,'pageSize':100,
+           'sortColumns':'NOTICE_DATE,SECURITY_CODE','sortTypes':'-1,1','source':'HSF10','client':'PC','filter':flt}
+   payload=public_adapter.safe_curl_json('https://datacenter.eastmoney.com/securities/api/data/v1/get?'+urlencode(params))
+   data=payload.get('result') or {}
+   if payload.get('success') is not True or not isinstance(data.get('data'),list):raise ValueError('confirmed_public_payment_source_invalid')
+   if page==1:payment_pages,payment_total=data.get('pages'),data.get('count')
+   if (type(payment_pages) is not int or not 0<=payment_pages<=20 or type(payment_total) is not int or not 0<=payment_total<=2000
+       or data.get('pages')!=payment_pages or data.get('count')!=payment_total or payment_pages!=(payment_total+99)//100
+       or len(data['data'])!=max(0,min(100,payment_total-100*(page-1)))):
+    raise ValueError('confirmed_public_payment_pagination_incomplete')
+   for raw in data['data']:
+    code=raw.get('SECURITY_CODE')
+    market='SH' if isinstance(code,str) and code.startswith('6') else 'SZ' if isinstance(code,str) and code.startswith(('0','3')) else 'BJ'
+    if code not in codes or raw.get('SECUCODE')!=code+'.'+market:raise ValueError('confirmed_public_payment_identity_invalid')
+    identity=(code,raw.get('NOTICE_DATE'),raw.get('REPORT_DATE'))
+    if identity in payment_seen:raise ValueError('confirmed_public_payment_duplicate_row')
+    payment_seen.add(identity)
+    payment_rows.append({**raw,'sourceUrl':'https://emweb.securities.eastmoney.com/PC_HSF10/BonusFinancing/Index?type=web&code='+market+code})
+    paid=basis.iso_day(raw.get('PAY_CASH_DATE'),optional=True)
+    if paid and start.isoformat()<paid<=end.isoformat():cutoffs[code]=min(cutoffs[code],basis.iso_day(raw['NOTICE_DATE']))
+   if page>=payment_pages:break
+ selected=[];index_count=0
+ with _collection_step('confirmed_600938'):
+  for code in sorted(codes & set(official_codes)):
+   observed=set();hits=size=None;previous=None
+   for page in range(1,21):
+    data=public_adapter.fetch_notice_page(code,page);index_count+=1
+    notes=data.get('list')
+    if page==1:hits,size=data.get('total_hits'),data.get('page_size')
+    if (type(hits) is not int or hits<0 or type(size) is not int or not 1<=size<=100
+        or data.get('total_hits')!=hits or data.get('page_size')!=size
+        or not isinstance(notes,list) or len(notes)!=max(0,min(size,hits-size*(page-1)))
+        or ('page_index' in data and (type(data['page_index']) is not int or data['page_index']!=page))):
+     raise ValueError('confirmed_public_index_incomplete')
+    for note in notes:
+     stamp=basis.iso_day(str(note.get('notice_date',''))[:10]);aid=note.get('art_code','')
+     if previous is not None and stamp>previous:raise ValueError('confirmed_public_index_order_invalid')
+     previous=stamp
+     if aid in observed or not re.fullmatch(r'AN\d{12,32}',aid):raise ValueError('confirmed_public_index_identity_invalid')
+     observed.add(aid)
+     title=basis.compact(note.get('title',''))
+     if stamp>moment.date().isoformat() or stamp<cutoffs[code] or not re.search(r'(?:分派|派息|分红).*实施公告',title):continue
+     securities=note.get('codes')
+     if not isinstance(securities,list) or code not in {s.get('stock_code') for s in securities if isinstance(s,dict)}:
+      raise ValueError('confirmed_public_index_identity_invalid')
+     if re.search(r'H股公告|港股公告',title):continue
+     selected.append({'code':code,'id':aid,'title':note['title'],'date':stamp,
+                      'indexEvidence':{'page':page,'pageSize':size,'totalHits':hits,'title':note['title'],'security':securities}})
+    if page*size>=hits or (previous is not None and previous<cutoffs[code]):break
+   else:raise ValueError('confirmed_public_index_window_incomplete')
+  docs=[]
+  for item in selected:
+   pieces=[];receipts=[];count=None
+   for page in range(1,31):
+    payload=public_adapter.safe_curl_json('https://np-cnotice-stock.eastmoney.com/api/content/ann?'+urlencode({'art_code':item['id'],'client_source':'web','page_index':page}))
+    data=payload.get('data') or {}
+    if page==1:count=data.get('page_size')
+    if (payload.get('success')!=1 or data.get('art_code')!=item['id']
+        or item['code'] not in {s.get('stock') for s in data.get('security',[]) if isinstance(s,dict)}
+        or str(data.get('notice_date',''))[:10]!=item['date']
+        or basis.compact(data.get('notice_title'))!=basis.compact(item['title'])
+        or type(count) is not int or not 1<=count<=30 or type(data.get('page_size')) is not int or data['page_size']!=count
+        or ('page_index' in data and (type(data['page_index']) is not int or data['page_index']!=page))
+        or not isinstance(data.get('notice_content'),str) or not data['notice_content'] or data['notice_content'] in pieces):
+     raise ValueError('confirmed_public_notice_incomplete')
+    pieces.append(data['notice_content'])
+    receipts.append({'requestedPage':page,'responsePage':data.get('page_index'),'artCode':item['id'],
+                     'title':data['notice_title'],'date':item['date'],'security':data['security'],
+                     'contentSha256':hashlib.sha256(data['notice_content'].encode()).hexdigest()})
+    if page==count:break
+   docs.append({**item,'pages':pieces,'pageCount':len(pieces),
+                'sourceUrl':f'https://data.eastmoney.com/notices/detail/{item["code"]}/{item["id"]}.html',
+                'collection':{'boundary':'eastmoney_index_and_content_response','apiTextPageCount':count,
+                              'index':item['indexEvidence'],'pages':receipts}})
  return rows,docs,{'asOf':as_of,'source':SOURCE,'indexPages':index_count,'noticeDocuments':len(docs),
                    'paymentRows':payment_rows,'paymentPages':payment_pages,'indexWindowFrom':cutoffs,
                    'confirmedCoverage':{'complete':True,'scope':'all_distribution_history','source':SOURCE,

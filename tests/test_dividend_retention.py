@@ -152,13 +152,15 @@ class RetentionTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             summary = Path(folder) / 'summary'
             for error, raw, mapped in cases:
+                setattr(error, 'step', 'confirmed_f10')
                 summary.write_text('existing\n'); stderr = io.StringIO()
                 with self.subTest(raw=raw), patch.dict(m.os.environ, GITHUB_ACTIONS='true', GITHUB_STEP_SUMMARY=str(summary)), redirect_stderr(stderr):
                     out = m.sync(adapter=self.adapter(), now=NOW, retain_previous=True, collect_forward=Mock(side_effect=error))
-                    line = f'[forward] retained_fallback raw={raw} category={mapped}\n'
+                    line = f'[forward] retained_fallback step=confirmed_f10 raw={raw} category={mapped}\n'
                     self.assertEqual(stderr.getvalue(), line)
                     self.assertEqual(summary.read_text(), 'existing\n' + line)
                     self.assertEqual(out['category'], mapped)
+                    self.assertEqual((out['failedStep'],out['rawCategory']),('confirmed_f10',raw))
 
     def test_summary_is_actions_only_and_best_effort(self):
         from contextlib import redirect_stderr
@@ -167,9 +169,11 @@ class RetentionTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             summary = Path(folder) / 'summary'
             for actions, path in [('false', summary), ('true', Path(folder))]:
+                error = TimeoutError('private body'); setattr(error, 'step', 'forward_doc\nprivate')
                 with patch.dict(m.os.environ, GITHUB_ACTIONS=actions, GITHUB_STEP_SUMMARY=str(path)), redirect_stderr(io.StringIO()) as stderr:
-                    out = m.sync(adapter=self.adapter(), now=NOW, retain_previous=True, collect_forward=Mock(side_effect=TimeoutError()))
+                    out = m.sync(adapter=self.adapter(), now=NOW, retain_previous=True, collect_forward=Mock(side_effect=error))
                 self.assertTrue(out['retainedPrevious'])
+                self.assertNotIn('failedStep', out); self.assertEqual(out['rawCategory'], 'timeout')
                 self.assertEqual(stderr.getvalue(), '[forward] retained_fallback raw=timeout category=timeout\n')
                 self.assertFalse(summary.exists())
 

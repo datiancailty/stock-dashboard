@@ -123,6 +123,10 @@ class SyncTests(unittest.TestCase):
     self.assertEqual((meta['skippedCodes'],list(meta['indexCoverage'])),(['600001'],['600000']))
     self.assertEqual(adapter.safe_curl_json.call_count,2) # table and healthy document only
  def test_partial_index_mixed_publish_retains_only_failed_stock(self):
+  self._check_mixed_publish('index')
+ def test_document_response_failure_retains_only_failed_stock(self):
+  self._check_mixed_publish('doc')
+ def _check_mixed_publish(self,failure):
   import tempfile
   import personal_dividend_refresh_sync as refresh
   from test_confirmed_dividend_basis import coverage
@@ -132,10 +136,14 @@ class SyncTests(unittest.TestCase):
   state={'600000':{},'600001':{'forwardBasis':copy.deepcopy(old)}}
   def index(code,page):
    if code=='600000':return index_page()
+   if failure=='doc':return index_page([{**index_note(),'art_code':'AN202608260000000030','codes':[{'stock_code':code}]}])
    if page==2:raise self.mod.SyncError('official_notice_response_failed')
    return index_page([{**index_note(),'codes':[{'stock_code':code}]}],page_size=1,total_hits=2)
+  def content(aid,page):
+   if aid=='AN202608260000000030':raise self.mod.SyncError('official_notice_response_failed')
+   return content_page()
   def forward(watchlist,moment):
-   return offline_collect(self.mod,indexes=index,stocks=watchlist,now=moment.isoformat(),
+   return offline_collect(self.mod,indexes=index,contents=content,stocks=watchlist,now=moment.isoformat(),
      table=[row(),{**row(),'SECURITY_CODE':'600001','SECUCODE':'600001.SH'}])[0]
   def rpc(w,c,t,name,body):
    if name=='personal_get_part4_v4':return {'stocks':[{'code':code,**copy.deepcopy(values)} for code,values in state.items()]}
@@ -153,6 +161,24 @@ class SyncTests(unittest.TestCase):
   self.assertTrue(all(s['confirmedBasis']['asOf']==stamp for s in state.values()))
   self.assertEqual([c.args[3] for c in bridge.private_rpc.call_args_list],
                    ['personal_get_part4_v4','personal_sync_forward_basis','personal_sync_confirmed_dividends','personal_get_part4_v4'])
+ def test_collection_errors_identify_the_six_steps_without_changing_category(self):
+  def bad_doc(aid,page):raise self.mod.SyncError('official_notice_response_shape_invalid')
+  for step,kwargs,category in [
+     ('forward_table',{'table':[row(),row()]},'forward_basis_public_duplicate_row'),
+     ('forward_index',{'indexes':[index_page(total_hits=2)]},'forward_basis_public_index_page_incomplete'),
+     ('forward_doc',{'contents':bad_doc},'official_notice_response_shape_invalid')]:
+   with self.subTest(step=step):
+    with self.assertRaisesRegex((ValueError,self.mod.SyncError),category) as raised:offline_collect(self.mod,**kwargs)
+    self.assertEqual(getattr(raised.exception,'step',None),step)
+  empty={'success':True,'result':{'pages':0,'count':0,'data':[]}}
+  for step,pages in [('confirmed_table',0),('confirmed_f10',1),('confirmed_600938',2)]:
+   with self.subTest(step=step):
+    adapter=Mock();error=self.mod.SyncError('official_notice_response_failed')
+    adapter.safe_curl_json.side_effect=[empty]*pages+[error]
+    adapter.fetch_notice_page.side_effect=error
+    with self.assertRaises(self.mod.SyncError) as raised:
+     self.mod.collect_confirmed([{'code':'600938'}],datetime.fromisoformat(ASOF),public_adapter=adapter)
+    self.assertIs(raised.exception,error);self.assertEqual(getattr(error,'step',None),step)
  def test_index_shape_and_local_io_errors_propagate(self):
   for category in ('official_notice_response_shape_invalid','official_notice_local_io_failed'):
    with self.subTest(category=category),self.assertRaisesRegex(self.mod.SyncError,category):
@@ -160,13 +186,14 @@ class SyncTests(unittest.TestCase):
  def test_retryable_failures_share_one_retry_per_page(self):
   from part4_official_announcement_sync import SyncError
   own=index_note();other={**own,'art_code':'AN202608260000000030','codes':[{'stock_code':'000002'}]}
-  for failures in [('transport','empty'),('empty','transport'),('transport','transport')]:
+  for failures in [('transport','empty'),('empty','transport'),('transport','transport'),('response','response')]:
    with self.subTest(failures=failures):
     calls=[]
     def fetch(aid,page):
      calls.append((aid,page))
      if aid==other['art_code']:return content_page(art_code=aid,security=[{'stock':'000002'}])
-     if failures[calls.count((aid,page))-1]=='transport':raise SyncError('official_notice_transport_failed')
+     failure=failures[calls.count((aid,page))-1]
+     if failure!='empty':raise SyncError(f'official_notice_{failure}_failed')
      return content_page(notice_content=' ')
     (rows,docs,meta),_=offline_collect(self.mod,indexes=[index_page([own]),index_page([other])],contents=fetch,
         table=[row(),{**row(),'SECURITY_CODE':'000002','SECUCODE':'000002.SZ'}],stocks=[*STOCKS,{'code':'000002','name':'合成乙'}])

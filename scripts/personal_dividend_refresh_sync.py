@@ -85,6 +85,10 @@ def _source_failure_categories(error):
     if isinstance(error,(TimeoutError,subprocess.TimeoutExpired)):return 'timeout','timeout'
     if isinstance(error,json.JSONDecodeError):return 'json_decode_error','invalid_data'
     raw=getattr(error,'category',str(error) if isinstance(error,ValueError) else None)
+    return _named_source_failure(raw)
+
+
+def _named_source_failure(raw):
     if type(raw) is not str:return None
     if raw in {'official_notice_transport_failed','official_notice_response_failed','official_notice_response_shape_invalid',
                'forward_basis_public_provider_failed','confirmed_public_provider_failed'}:
@@ -104,6 +108,16 @@ def _source_failure_categories(error):
     }:
         return raw,'invalid_data'
     return None
+
+
+def forward_diagnostics(step,raw):
+    """Only reviewed literals may cross the child JSON and Actions log boundaries."""
+    fields={}
+    if type(step) is str and step in ('forward_table','forward_index','forward_doc','confirmed_table','confirmed_f10','confirmed_600938'):
+        fields['failedStep']=step
+    if type(raw) is str and (raw in ('timeout','json_decode_error') or _named_source_failure(raw)):
+        fields['rawCategory']=raw
+    return fields
 
 
 def source_failure(error):
@@ -191,7 +205,9 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
         if not retain_previous or categories is None:raise
         raw,mapped=categories
         result=retained_basis(adapter,(worker,config,token),stocks,moment,mapped)
-        line=f'[forward] retained_fallback raw={raw} category={mapped}'
+        result.update(forward_diagnostics(getattr(error,'step',None),raw))
+        step=f" step={result['failedStep']}" if 'failedStep' in result else ''
+        line=f'[forward] retained_fallback{step} raw={raw} category={mapped}'
         print(line,file=sys.stderr,flush=True)
         # The parent captures child stderr. This is the Actions run summary,
         # not the raw job log; append only the same reviewed diagnostic.

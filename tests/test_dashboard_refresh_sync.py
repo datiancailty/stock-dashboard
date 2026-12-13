@@ -53,6 +53,26 @@ class RefreshTests(unittest.TestCase):
    status,category={'news':('ok','unknown_error'),'forward':('error','stage_timeout')}.get(name,('ok','complete'))
    expected.append(f'[stage] {name} status={status} category={category} elapsed=1.0s')
   self.assertEqual(err.getvalue().splitlines(),expected)
+ def test_only_retained_forward_exposes_whitelisted_step_and_raw(self):
+  import io,subprocess
+  m=self.module()
+  retained={'status':'skipped','category':'provider_failed','published':False,'retainedPrevious':True,
+            'readbackVerified':True,'retainedAsOf':'2026-09-10T18:05:00+08:00','watchlistCount':1,'usableCount':1}
+  good={'failedStep':'forward_doc','rawCategory':'official_notice_response_shape_invalid'}
+  for fields,expected in [(good,good),({},{}),({'failedStep':'forward_index'}, {'failedStep':'forward_index'}),
+      ({'failedStep':'forward_doc\nprivate','rawCategory':'official_notice_response_failed_private'},{}),
+      ({'failedStep':[],'rawCategory':{}},{})]:
+   def child(cmd,env):
+    payload={**retained,**fields} if env['DASHBOARD_DIAGNOSTICS_STAGE']=='forward' else {'status':'ok','published':True,**good}
+    return subprocess.CompletedProcess(cmd,0,json.dumps(payload),'private body')
+   with self.subTest(fields=fields),patch.dict(m.os.environ,{},clear=True),patch.object(m,'_run_child',side_effect=child),patch('sys.stderr',io.StringIO()) as err:
+    stages=m.run_refresh(True)['stages']
+    self.assertEqual(stages['forward']['status'],'skipped')
+    for name,stage in stages.items():
+     self.assertEqual({k:stage[k] for k in good if k in stage},expected if name=='forward' else {})
+    suffix=''.join(f' {key}={expected[k]}' for k,key in [('failedStep','step'),('rawCategory','raw')] if k in expected)
+    self.assertRegex(err.getvalue().splitlines()[4],r'^\[stage\] forward status=skipped category=provider_failed elapsed=\d+\.\ds'+suffix+'$')
+    self.assertNotIn('private',err.getvalue()+json.dumps(stages))
  def test_cli_initial_failure_does_not_print_exception(self):
   import io
   m=self.module();out=io.StringIO()

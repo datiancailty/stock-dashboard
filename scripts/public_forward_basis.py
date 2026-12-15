@@ -108,10 +108,20 @@ def report_evidence(doc,expected,current_year,asof):
          'excerpt':section,'contentSha256':hashlib.sha256('\n'.join(doc['pages']).encode()).hexdigest(),
          'pageCount':doc['pageCount'],'pageCountUnit':'api_text_chunks','pdfPageCount':pdf_count,
          'collection':deepcopy(doc.get('collection'))}
+ event=interim_event(code,current_year,notice,bool(match))
+ # Neither isolatable error may conceal incomplete pages or invalid amounts.
+ if published>asof:raise ValueError('forward_basis_public_notice_future')
+ if any(c!=code for c in body_codes) or any(int(y)!=current_year for y in body_years):
+  raise ValueError('forward_basis_public_notice_body_identity_conflict')
+ return event
+
+def interim_event(code,current_year,notice,current):
+ """Resolve the original distribution section, retaining its dated source receipt."""
+ section=notice['excerpt'];published=notice['date']
  status,amount,reason='unknown',None,'current_interim_no_quantified_plan'
  # Fiscal scope persists through unqualified following sentences; only an
  # explicit current-period marker can rebind a historical discussion.
- current=bool(match);bound=[]
+ bound=[]
  for sentence in re.split(r'[。；;]|(?=本报告期|本次中期|(?<!\d)\d{4}年?(?:半年度|中期|中报|年度|全年|末期|度))',section):
   period=re.search(r'(?<!\d)(\d{4})年?(半年度|中期|中报|年度|全年|末期|度)',sentence)
   if period:current=int(period[1])==current_year and period[2] in ('半年度','中期','中报')
@@ -155,22 +165,21 @@ def report_evidence(doc,expected,current_year,asof):
   status,amount,reason='cancelled',None,'current_interim_plan_cancelled';claims=[]
  elif re.search(r'更正|修订|调整','。'.join(revision_parts)):
   status,amount,reason='unknown',None,'current_interim_revision_unresolved';claims=[]
- # Neither isolatable error may conceal incomplete pages or invalid amounts.
- if published>asof:raise ValueError('forward_basis_public_notice_future')
- if any(c!=code for c in body_codes) or any(int(y)!=current_year for y in body_years):
-  raise ValueError('forward_basis_public_notice_body_identity_conflict')
  src=source(code,'interim',current_year,section,status,str(amount) if amount is not None else None,published,0,
             field={'provider':'eastmoney_official_report','distributionNature':'special' if re.search(r'(?:特别|非经常性)(?:现金)?(?:分红|股息|股利|红利)',current_text) else 'unknown',
                    'currentPeriodEvidence':current_text},notice=notice,reason=reason)
  return {'code':code,'year':current_year,'kind':'interim','amount':amount,'status':status,
          'amount_scope':'distribution','published_at':published,'source':src,'additional_claims':claims[1:]}
 
+def no_new_plan(event):
+ return event['status']=='unknown' and re.search(r'无新(?:利润分配|分红)预案',event['source']['field']['currentPeriodEvidence'])
+
 def table_row_code(row):
  code=row['SECURITY_CODE'];secu=row.get('SECUCODE','')
  if not re.fullmatch(re.escape(code)+r'\.(SH|SZ|BJ)',secu):raise ValueError('forward_basis_public_identity_invalid')
  return code
 
-def build_records(rows,reports,stocks,as_of):
+def build_records(rows,reports,stocks,as_of,*,cached_reports=()):
  try:
   moment=datetime.fromisoformat(as_of.replace('Z','+00:00'))
   if moment.tzinfo is None:raise ValueError()
@@ -219,12 +228,15 @@ def build_records(rows,reports,stocks,as_of):
   if published>today.isoformat():raise ValueError('forward_basis_public_notice_future')
   if kind=='interim':current_table.setdefault((code,pd.year),[]).append(event)
  report_events=[]
- for doc in reports:
-  event=report_evidence(doc,expected,year,today.isoformat())
+ parsed=[report_evidence(doc,expected,year,today.isoformat()) for doc in reports]
+ for event in parsed:
+  if event is not None:event['source']['field']['subsequentUnquantifiedReports']=[]
+ for event in parsed+list(deepcopy(cached_reports)):
   if event is not None:
    report_events.append(event)
    for status,amount in event.pop('additional_claims',[]):
     alt=deepcopy(event);alt.update(status=status,amount=amount);report_events.append(alt)
+ suppressed={}
  for event in report_events:
   if event['status']=='announced':
    special_docs=[d for d in reports if d.get('code')==event['code']
@@ -243,13 +255,17 @@ def build_records(rows,reports,stocks,as_of):
     if prior['status'] in USABLE and prior['amount']==event['amount'] and prior['published_at']==event['published_at']:
      prior['source']['field']['distributionNature']='special'
      prior['source']['official_notice']=deepcopy(event['source']['official_notice'])
-  if (existing and event['status']=='unknown'
-      and re.search(r'无新(?:利润分配|分红)预案',event['source']['field']['currentPeriodEvidence'])
-      and all(prior['status']=='implemented' for prior in existing)):
+  if existing and no_new_plan(event) and all(prior['status']=='implemented' for prior in existing):
+   suppressed.setdefault((event['code'],event['year']),[]).append(event['source']['official_notice'])
    for prior in existing:
     prior['source']['field'].setdefault('subsequentUnquantifiedReports',[]).append(deepcopy(event['source']['official_notice']))
    continue
   events.append(event)
+ # A report can outlast the table row that suppressed a later notice. Keep
+ # those receipts with the report too. Empty means checked, not unknown.
+ for event in report_events:
+  hidden=suppressed.get((event['code'],event['year']))
+  if hidden:event['source']['field']['subsequentUnquantifiedReports']=hidden
  # No calendar-driven placeholder: each kind independently uses its latest
  # known fiscal period. The collector, not this pure parser, proves coverage.
  results=calculate_forward_basis(events,codes=[s['code'] for s in stocks]);records=[]

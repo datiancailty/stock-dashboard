@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json,os,re,hashlib,stat
 from contextlib import contextmanager
-from datetime import datetime,date
+from datetime import datetime,date,timedelta
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dashboard_diagnostics import emit
@@ -35,7 +35,87 @@ def _private_evidence_root():
   raise ValueError('forward_basis_evidence_path_invalid')
  return root
 
-def collect(stocks,now):
+def _prior_reports(code,old,now,rows):
+ """Replay only proven reports. None requires a full scan; a table can win alone."""
+ try:
+  if (not isinstance(old,dict) or old['status'] not in ('ready','missing','negated','ambiguous','conflict')
+      or old['reason'] in ('not_collected','public_report_unavailable')):return None
+  if not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)',old['asOf']):return None
+  stamp=datetime.fromisoformat(old['asOf'])
+  if stamp.tzinfo is None or not timedelta(0)<=now-stamp<=timedelta(days=23):return None
+  day=stamp.astimezone(BJ).date().isoformat()
+  # The getter retains only latest-version evidence. Never turn an old
+  # table winner into a second report or use it in place of today's rows.
+  history={}
+  for kind,suffix in [('annual','12-31'),('interim','06-30')]:
+   part=old['components'][kind];year=part['year'];published=basis.iso_day(part['published_at'])
+   if (part['kind']!=kind or type(year) is not int or not 1900<=year<=9999 or not published or published>day
+       or part['source']!=part['evidence'][0] or any(s['dto_code']!=code or s['published_at']!=published for s in part['evidence'])):return None
+   table_sources=[s for s in part['evidence'] if s['field']['provider']=='eastmoney_public_dividend_table']
+   if table_sources:
+    for s in table_sources:history[s['row_index']]=s['field']['raw']
+    if not any(r['SECURITY_CODE']==code and r['REPORT_DATE'][5:10]==suffix
+               and (int(r['REPORT_DATE'][:4]),basis.iso_day(r['NOTICE_DATE']))>=(year,published) for r in rows):return None
+  interim=old['components']['interim'];year=interim['year'];events={};suppressed={}
+  has_table=any(s['field']['provider']=='eastmoney_public_dividend_table' for s in interim['evidence'])
+  for src in interim['evidence']:
+   field=src['field'];table=field['provider']=='eastmoney_public_dividend_table'
+   if not table and field['provider']!='eastmoney_official_report':return None
+   # Legacy report-only amounts did not record whether an implementation
+   # hid another notice. Bootstrap those once; parsed missing stays eligible.
+   key='subsequentUnquantifiedReports'
+   if not has_table and key not in field:
+    if interim['amount'] is not None or any(r['SECURITY_CODE']==code and r['REPORT_DATE'][:10]==f'{year}-06-30'
+        and interim['published_at']<=r['NOTICE_DATE'][:10]<=day for r in rows):return None
+   primary=None if table else src['official_notice']
+   extra=field.get(key,[])
+   if not isinstance(extra,list):return None
+   for note in ([] if table else [primary])+extra:
+    if not isinstance(note,dict):return None
+    aid=note['id'].removeprefix('eastmoney:')
+    if (not re.fullmatch(r'AN\d{12,32}',aid) or note['id']!='eastmoney:'+aid
+        or note['sourceUrl']!=f'https://data.eastmoney.com/notices/detail/{code}/{aid}.html'
+        or not re.search(rf'(?<!\d){year}年?(?:半年度|中期)报告摘要',basis.compact(note['title']))
+        or not f'{year}-06-30'<=(basis.iso_day(note['date']) or '')<=day):return None
+    related=note.get('relatedNotice')
+    if related is not None and (not re.fullmatch(r'AN\d{12,32}',related['id']) or related['date']!=note['date']
+        or f'{year}年特别分红方案' not in basis.compact(related['title'])
+        or related['sourceUrl']!=f'https://data.eastmoney.com/notices/detail/{code}/{related["id"]}.html'):return None
+    # The original section was either a dividend heading or an Important
+    # Notices excerpt. Require the same fiscal binding and normalized source.
+    for current in (True,False):
+     event=basis.interim_event(code,year,note,current)
+     if note is not primary:
+      if basis.no_new_plan(event):break
+     else:
+      if related:event['source']['field']['distributionNature']='special'
+      if event['source']=={**src,'field':{k:v for k,v in field.items() if k!=key}}:break
+    else:return None
+    # Never turn an unmarked legacy missing into a verified empty list.
+    if key in field:event['source']['field'][key]=[]
+    if note is not primary and not table:
+     suppressed[aid]=event
+     continue
+    # An implementation can suppress a previously winning “no new plan”
+    # report, exposing an earlier version absent from the saved evidence.
+    if not table and basis.no_new_plan(event) and any(r['SECURITY_CODE']==code and r['REPORT_DATE'][:10]==f'{year}-06-30'
+        and r['ASSIGN_PROGRESS']=='实施分配' and r['NOTICE_DATE'][:10]<=note['date'] for r in rows):return None
+
+    events[aid]=event  # One report can carry multiple contradictory claims.
+  # Validate the stored amounts, status and periods with the original parser.
+  # Never pass these historical table rows into the current calculation.
+  cached=list(events.values())
+  prior=basis.build_records(list(history.values()),[],[{'code':code}],old['asOf'],cached_reports=cached)[0]
+  def matches(saved,parsed):
+   return not isinstance(saved['amount'],bool) and all(saved[k]==v for k,v in parsed.items()
+       if k not in ('code','components','source','evidence'))
+  if not matches(old,prior) or not all(matches(old['components'][k],v) for k,v in prior['components'].items()):return None
+  # Today's table, not yesterday's suppression, decides what is effective.
+  return year,list((events|suppressed).values())
+ except (KeyError,IndexError,TypeError,AttributeError,ValueError,OverflowError):
+  return None  # Only invalid prior evidence falls back, never today's inputs.
+
+def collect(stocks,now,*,previous=None):
  started_at=datetime.now(BJ).isoformat()
  import part4_official_announcement_sync as adapter
  from tempfile import mkdtemp
@@ -70,19 +150,24 @@ def collect(stocks,now):
  # The bounded scan proves absence of newer reports; the calendar only sets
  # a search window, never a synthetic fiscal slot. Unproven coverage aborts.
  cutoff=date(now.year-2,1,1);selected=[];index_count=0;excluded_future=0;index_coverage={}
- excluded_other=[]
- def scan_index(stock):
+ excluded_other=[];incremental={}
+ def scan_index(stock,*,required=None):
+  code=stock['code'];old=(previous or {}).get(code)
+  prior=None if required is not None else _prior_reports(code,old,now,rows)
+  start=now.date()-timedelta(days=29) if prior else cutoff
+  window={'window_start':start,'window_end':now.date()} if prior else {}
+  prefix='index-recent' if window else 'index'
   future_rows=0;other_rows=[]
   observed=set();window_complete=False;stock_selected=[]
   summary_years=[];interim_years=[];annual_years=[]
   index_total=index_size=None;previous_date=None
   for page in range(1,21):
-   try:data=adapter.fetch_notice_page(stock['code'],page)
+   try:data=adapter.fetch_notice_page(code,page,**window)
    except SyncError as error:
     if error.category not in NOTICE_SKIP_CATEGORIES:raise
     # An incomplete index cannot select documents, even from earlier pages.
     return None
-   save(f'index-{stock["code"]}-{page:02}.json',data)
+   save(f'{prefix}-{code}-{page:02}.json',data)
    notices=data.get('list')
    if not isinstance(notices,list):raise ValueError('forward_basis_public_index_invalid')
    size=data.get('page_size');hits=data.get('total_hits')
@@ -94,16 +179,20 @@ def collect(stocks,now):
     raise ValueError('forward_basis_public_index_page_incomplete')
    dates=[]
    for note in notices:
-    stamp=basis.iso_day(str(note.get('notice_date',''))[:10]);dates.append(stamp)
+    stamp=basis.iso_day(str(note.get('notice_date',''))[:10])
+    if not stamp:raise ValueError('forward_basis_public_date_invalid')
+    dates.append(stamp)
     if previous_date is not None and stamp>previous_date:raise ValueError('forward_basis_public_index_order_invalid')
     previous_date=stamp
+    if window and not start.isoformat()<=stamp<=now.date().isoformat():
+     raise ValueError('forward_basis_public_index_page_incomplete')
     if stamp>now.date().isoformat():
      future_rows+=1;continue
     aid=note.get('art_code','');title=note.get('title','')
     if aid in observed:raise ValueError('forward_basis_public_index_repeated')
     observed.add(aid)
     if not re.fullmatch(r'AN\d{12,32}',aid):raise ValueError('forward_basis_public_index_invalid')
-    if stamp<cutoff.isoformat():continue
+    if stamp<start.isoformat():continue
     text=basis.compact(title)
     summary=re.search(r'(?<!\d)(\d{4})年?(?:半年度|中期)报告摘要',text)
     interim=re.search(r'(?<!\d)(\d{4})年?(?:半年度|中期)报告',text)
@@ -137,26 +226,47 @@ def collect(stocks,now):
       stock_selected.append({'code':stock['code'],'id':aid,'title':title,'date':stamp,
                              'fiscalYear':int((summary or special)[1]),
                              'indexEvidence':{'page':page,'pageSize':size,'totalHits':hits,'title':title,'security':securities}})
-   if (dates and min(dates)<cutoff.isoformat()) or page*size>=hits:
+   if (dates and min(dates)<start.isoformat()) or page*size>=hits:
     window_complete=True;break
-  if not window_complete or not summary_years or max(summary_years)!=max(interim_years):
+  if not window_complete:raise ValueError('forward_basis_public_report_coverage_incomplete')
+  annual_table=[int(r['REPORT_DATE'][:4]) for r in rows if r['SECURITY_CODE']==code and r['REPORT_DATE'][5:10]=='12-31']
+  selected_ids={(i['id'],i['date'],basis.compact(i['title'])) for i in stock_selected}
+  cached=None
+  if prior:
+   year,cached=prior
+   known=set()
+   for event in cached:
+    note=event['source']['official_notice']
+    for item in (note,note.get('relatedNotice')):
+     if item:known.add((item['id'].removeprefix('eastmoney:'),item['date'],basis.compact(item['title'])))
+   if selected_ids-known or max(interim_years,default=0)>(year if cached else 0) or max(annual_years,default=0)>max(annual_table,default=0):
+    return scan_index(stock,required=(selected_ids,interim_years,annual_years))
+   if cached:summary_years.append(year)
+   stock_selected=[]
+  elif required:
+   # The second response must not silently lose the trigger from the first.
+   ids,interims,annuals=required
+   if not ids<=selected_ids:raise ValueError('forward_basis_public_report_coverage_incomplete')
+   interim_years.extend(interims);annual_years.extend(annuals)
+  if not prior and (not summary_years or max(summary_years)!=max(interim_years)):
    raise ValueError('forward_basis_public_report_coverage_incomplete')
-  annual_table=[int(r['REPORT_DATE'][:4]) for r in rows if r['SECURITY_CODE']==stock['code'] and r['REPORT_DATE'][5:10]=='12-31']
   if not annual_table or (annual_years and max(annual_years)>max(annual_table)):
    raise ValueError('forward_basis_public_annual_coverage_incomplete')
-  latest=[item for item in stock_selected if item['fiscalYear']==max(summary_years)]
-  coverage={'from':cutoff.isoformat(),'through':now.date().isoformat(),
+  latest_year=max(summary_years,default=None)
+  latest=[item for item in stock_selected if item['fiscalYear']==latest_year]
+  coverage={'from':start.isoformat(),'through':now.date().isoformat(),
                                 'windowComplete':True,'totalHits':index_total,'scannedPages':page,
-                                'latestInterimSummaryYear':max(summary_years),
+                                'latestInterimSummaryYear':latest_year,
                                 'latestAnnualReportYear':max(annual_years) if annual_years else None}
-  return latest,coverage,future_rows,other_rows
+  return latest,coverage,future_rows,other_rows,cached
  skipped=set()
  with _collection_step('forward_index'), ThreadPoolExecutor(max_workers=FORWARD_WORKERS) as pool:
   for stock,result in zip(stocks,pool.map(scan_index,stocks)):
    code=stock['code']
    if result is None:
     skipped.add(code);continue
-   latest,coverage,future_rows,other_rows=result
+   latest,coverage,future_rows,other_rows,cached=result
+   if cached is not None:incremental[code]=cached
    selected.extend(latest);index_coverage[code]=coverage
    index_count+=coverage['scannedPages'];excluded_future+=future_rows;excluded_other.extend(other_rows)
  def fetch_document(item):
@@ -233,7 +343,7 @@ def collect(stocks,now):
   # Excluded subsidiary reports cannot establish the parent's latest-period
   # coverage or make absence of its own summary look like a completed scan.
   for code,coverage in index_coverage.items():
-   if code in skipped:continue
+   if code in skipped or code in incremental:continue
    if not any(d['code']==code and d['fiscalYear']==coverage['latestInterimSummaryYear']
               and re.search(r'(?:半年度|中期)报告摘要',basis.compact(d['title'])) for d in reports):
     raise ValueError('forward_basis_public_report_coverage_incomplete')
@@ -243,7 +353,9 @@ def collect(stocks,now):
            'sourceCoverage':{'tableReportDateFrom':cutoff.isoformat(),'asOf':now.isoformat(),
                              'securityCount':len(codes),'dividendPagesComplete':True,'indexWindowComplete':True},
            'basisPolicy':'latest_known_annual_plus_latest_known_interim','indexCoverage':index_coverage,'source':'eastmoney_public','tableRows':len(rows),'queryBatches':pages,'indexPages':index_count,'excludedFutureIndexRows':excluded_future,'reportDocuments':len(reports),'coverageComplete':True,'evidenceDirectory':str(evidence)}
- save('normalized-inputs.json',{'rows':rows,'reports':reports,'stocks':stocks,'metadata':metadata})
+ save('normalized-inputs.json',{'rows':rows,'reports':reports,'stocks':stocks,'metadata':metadata,
+      'reusedSources':{c:[e['source'] for e in events] for c,events in incremental.items()}})
+ metadata['incremental']=incremental
  return rows,reports,metadata
 
 def collect_confirmed(stocks,now=None,*,public_adapter=None,official_codes=()):

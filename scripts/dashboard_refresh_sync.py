@@ -75,6 +75,9 @@ def run_stage(name,args,publish,*,access_token=None):
    skipped=payload['skippedCount']
    if type(skipped) is not int or not 0<=skipped<=50:raise ValueError()
    out['skippedCount']=skipped
+   count=payload.get('incrementalCount');total=payload.get('watchlistCount')
+   if ok and type(count) is int and type(total) is int and 0<=count<=total-skipped and total<=50:
+    out['incrementalCount']=count
    # The batch timestamp describes every forward record only without skips.
    if ok and published and payload.get('readbackVerified') is True and skipped==0:
     stamp=payload.get('asOf')
@@ -120,8 +123,7 @@ def run_refresh(publish=False,health_reporter=None):
  for name,args in commands.items():
   running={'status':'running','category':'running','published':False}
   if health_reporter is not None:health_reporter.stage(name,running)
-  # Public forward collector now proves its own full official-source scan;
-  # it no longer consumes the Part4 notice writer's result.
+  # Forward checks its own notice window, independently of Part 4.
   started=time.monotonic()
   try:
    value=stage_runner(name,args,publish)

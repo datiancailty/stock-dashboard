@@ -9,6 +9,7 @@ import argparse,json,os,re,stat,sys,tempfile
 from pathlib import Path
 from datetime import datetime
 from collections import Counter
+from functools import partial
 from zoneinfo import ZoneInfo
 from dashboard_private_session import runtime_dir
 import personal_public_forward_sync as collector
@@ -16,7 +17,7 @@ import public_forward_basis as forward_basis
 import confirmed_dividend_basis as confirmed_basis
 BJ=ZoneInfo('Asia/Shanghai')
 
-def isolated_forward_records(rows,docs,stocks,as_of):
+def isolated_forward_records(rows,docs,stocks,as_of,*,incremental=None):
     """Keep strict parsing; isolate only reviewed unusable evidence per issuer.
 
     A future-dated notice is not available at this as-of. Never change its
@@ -26,10 +27,14 @@ def isolated_forward_records(rows,docs,stocks,as_of):
     reasons={'forward_basis_public_notice_body_identity_conflict':'public_report_identity_quarantined',
              'forward_basis_public_notice_future':'public_notice_after_asof'}
     codes={s['code'] for s in stocks}
+    incremental=incremental or {}
+    if not incremental.keys()<=codes or any(e['code']!=c for c,events in incremental.items() for e in events):
+        raise ValueError('forward_basis_public_identity_invalid')
     if any(r.get('SECURITY_CODE') not in codes for r in rows) or any(d.get('code') not in codes for d in docs):
         raise ValueError('forward_basis_public_identity_invalid')
     try:
-        return forward_basis.build_records(rows,docs,stocks,as_of),[]
+        cached=[e for events in incremental.values() for e in events]
+        return forward_basis.build_records(rows,docs,stocks,as_of,cached_reports=cached),[]
     except ValueError as error:
         if str(error) not in reasons:raise
     # A first quarantinable error must not hide later rows or reports.
@@ -53,7 +58,7 @@ def isolated_forward_records(rows,docs,stocks,as_of):
         code=stock['code'];indexes=[i for i,r in enumerate(rows) if r.get('SECURITY_CODE')==code]
         try:
             batch=forward_basis.build_records([rows[i] for i in indexes],
-                    [d for d in docs if d.get('code')==code],[stock],as_of)
+                    [d for d in docs if d.get('code')==code],[stock],as_of,cached_reports=incremental.get(code,()))
         except ValueError as error:
             if str(error) not in reasons:raise
             # An explicit negative marker, using the Hosted nullable DTO contract.
@@ -142,7 +147,7 @@ def saved_stocks(adapter,session,stocks):
     return saved
 
 
-def retained_basis(adapter,session,stocks,moment,category):
+def retained_basis(adapter,session,stocks,moment,category,*,saved=None):
     """Verify existing authenticated values without loading a writer or retimestamping.
 
     This is degraded acquisition, NOT a successful publication. The existing
@@ -150,7 +155,7 @@ def retained_basis(adapter,session,stocks,moment,category):
     """
     import math
     codes={s['code'] for s in stocks}
-    saved=saved_stocks(adapter,session,stocks)
+    if saved is None:saved=saved_stocks(adapter,session,stocks)
     stamps=[]
     for stock in saved:
         manual=stock.get('forwardBasisOverride')
@@ -182,8 +187,14 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
     worker,config,token=adapter.load_private_session()
     stocks=[{'code':s.code,'name':s.name} for s in adapter.private_watchlist(worker,config,token)]
     moment=now or datetime.now(BJ)
+    # Injected two-argument collectors supply their own inputs. The live
+    # collector and skip paths share one read, separate from write verification.
+    saved=None
+    if collect_forward is None:
+        saved=saved_stocks(adapter,(worker,config,token),stocks)
+        collect_forward=partial(collector.collect,previous={s['code']:s.get('forwardBasis') for s in saved})
     try:
-        rows,docs,meta=(collect_forward or collector.collect)(stocks,moment)
+        rows,docs,meta=collect_forward(stocks,moment)
         if not isinstance(meta,dict) or meta.get('coverageComplete') is not True:raise ValueError('dividend_forward_scan_incomplete')
         codes={s['code'] for s in stocks}
         skips=meta.get('skippedCodes',[])
@@ -204,7 +215,7 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
         categories=_source_failure_categories(error)
         if not retain_previous or categories is None:raise
         raw,mapped=categories
-        result=retained_basis(adapter,(worker,config,token),stocks,moment,mapped)
+        result=retained_basis(adapter,(worker,config,token),stocks,moment,mapped,saved=saved)
         result.update(forward_diagnostics(getattr(error,'step',None),raw))
         step=f" step={result['failedStep']}" if 'failedStep' in result else ''
         line=f'[forward] retained_fallback{step} raw={raw} category={mapped}'
@@ -219,12 +230,13 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
         return result
     # One observation boundary for both scans, even if collection crosses midnight.
     as_of=moment.isoformat(timespec='seconds')
-    records,quarantined=isolated_forward_records(rows,docs,fresh,as_of) if fresh else ([],[])
+    incremental=meta.get('incremental',{})
+    records,quarantined=isolated_forward_records(rows,docs,fresh,as_of,incremental=incremental) if fresh else ([],[])
     actual_asof=actual_meta['asOf']
     actual=confirmed_basis.build_confirmed_records(actual_rows,stocks,actual_asof,
             coverage=actual_meta.get('confirmedCoverage'),notices=actual_docs,payment_rows=actual_meta.get('paymentRows',[]))
     if skips:
-        saved=saved_stocks(adapter,(worker,config,token),stocks)
+        if saved is None:saved=saved_stocks(adapter,(worker,config,token),stocks)
         previous={s['code']:s for s in saved}
         for stock in stocks:
             code=stock['code']
@@ -277,7 +289,7 @@ def sync(*,adapter=None,publish=False,now=None,collect_forward=None,collect_actu
     fc=dict(Counter(r['status'] for r in records));ac=dict(Counter(r['status'] for r in actual))
     usable={r['code'] for r in [*records,*actual] if r.get('status')=='ready'}
     return {'status':'ok','skippedCount':len(skips),'category':'fallback_used' if quarantined or skips else 'complete','quarantinedCount':len(quarantined),'published':publish,'readbackVerified':publish,'coverageComplete':True,'watchlistCount':len(codes),
-      'readyCount':fc.get('ready',0),'statusCounts':fc,'confirmedReadyCount':ac.get('ready',0),'confirmedStatusCounts':ac,
+      'incrementalCount':len(incremental.keys()-set(quarantined)),'readyCount':fc.get('ready',0),'statusCounts':fc,'confirmedReadyCount':ac.get('ready',0),'confirmedStatusCounts':ac,
       'usableCount':len(usable),'asOf':as_of,'confirmedAsOf':actual_asof,'source':'eastmoney_public',
       'mxInvoked':False,'aiInvoked':False,'private_payload_not_emitted':True}
 

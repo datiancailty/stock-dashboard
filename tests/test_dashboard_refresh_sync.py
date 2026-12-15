@@ -53,6 +53,17 @@ class RefreshTests(unittest.TestCase):
    status,category={'news':('ok','unknown_error'),'forward':('error','stage_timeout')}.get(name,('ok','complete'))
    expected.append(f'[stage] {name} status={status} category={category} elapsed=1.0s')
   self.assertEqual(err.getvalue().splitlines(),expected)
+ def test_incremental_count_is_a_bounded_forward_aggregate_only(self):
+  import subprocess
+  m=self.module()
+  for n in (0,2,-1,3,True,'private'):
+   payload={'status':'ok','published':True,'readbackVerified':True,'skippedCount':1,'watchlistCount':3,
+            'incrementalCount':n,'incrementalCodes':['private']}
+   with patch.object(m,'_run_child',return_value=subprocess.CompletedProcess([],0,json.dumps(payload),'')):
+    out=m.run_stage('forward',[],True)
+    self.assertEqual(out.get('incrementalCount'),n if type(n) is int and 0<=n<=2 else None)
+    self.assertNotIn('private',str(out))
+    self.assertNotIn('incrementalCount',m.run_stage('news',[],True))
  def test_forward_asof_only_for_verified_full_publication(self):
   import subprocess
   m=self.module(); stamp='2026-12-13T16:17:00+08:00'

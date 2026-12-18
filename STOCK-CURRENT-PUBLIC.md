@@ -1,4 +1,6 @@
-# Dashboard 公开交接 · v2026.12.18.1
+# Dashboard 公开交接 · v2026.12.18.2
+
+F10 查询完整返回后，若实施公告按 `INFO_CODE` 找不到对应行，仍发布原公告，在 `excludedImplementationNotices` 中记录 `f10_implementation_row_missing`，不生成该公告的登记日、除权除息日或派息日。其余公告继续处理。已匹配行的证券身份、公告日期、日期顺序和重复 ID 校验不变，缺失日期不推算。
 
 公告扫描仅对窗口内的直接分红公告核验证券归属，主体不明仍阻止发布。盘后返回的次日记录参与分页、去重和排序校验，不计入当日公告数，也不提前生成日历事件。其他越界日期仍报错。覆盖或实施日期校验失败时，`stages.notices.rawCategory` 与 `[stage] notices` 行的 `raw=` 仅显示白名单内的原因，不输出公告内容。
 
@@ -24,4 +26,4 @@ Part 0 与其轮询已从前端移除，默认打开 Part 1。Part 1—6 与六�
 2. 定时开关保持未设，在 `main` 手动运行 **Dashboard daily refresh**。这是真实发布；关注六阶段与健康读回，不把源码发布视为实跑成功。前瞻整批保留仍不发布，单股降级的混合发布不算全量新鲜。
 3. 首跑通过后，在 **Variables** 设置 `DASHBOARD_SCHEDULE_ENABLED=true`。上述步骤不用于重复切换现网，也不授权执行线上 SQL、交易任务或恢复旧私有桥。
 
-离线验证：从 `tests/` 运行 Python unittest、`verify_part4_official_announcement_sync.py` 和 Node 测试。浏览器测试仅用合成数据；私有凭据、运行文件和日志不作为构建产物上传。上一版源码回滚点为 `v2026.12.15.1`。
+离线验证：从 `tests/` 运行 Python unittest、`verify_part4_official_announcement_sync.py` 和 Node 测试。浏览器测试仅用合成数据；私有凭据、运行文件和日志不作为构建产物上传。上一版源码回滚点为 `v2026.12.18.1`。

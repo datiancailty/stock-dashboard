@@ -71,7 +71,8 @@ def materialize_calendar(notices, payment_rows):
             continue
         matched = [row for row in payment_rows if notice['id'] == 'eastmoney:' + str(row.get('INFO_CODE', ''))]
         if not matched:
-            raise ValueError('calendar_implementation_row_missing')
+            excluded.append({'noticeId': notice['id'], 'reason': 'f10_implementation_row_missing'})
+            continue
         for row in matched:
             code = notice['code']
             market = 'SH' if code.startswith('6') else 'SZ' if code.startswith(('0', '3')) else 'BJ'

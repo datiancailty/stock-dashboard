@@ -158,9 +158,11 @@ class DatePipelineTests(unittest.TestCase):
             event={**notice(),'title':f'合成甲:2026年度优先股派息及{marker}分红实施公告'}
             fetch=Mock(return_value={'success':True,'result':{'pages':0,'count':0,'data':[]}})
             with self.subTest(marker=marker),tempfile.TemporaryDirectory() as temp:
-                with self.assertRaisesRegex(ValueError,'calendar_implementation_row_missing'):
-                    subject.collect_dates([event],fetcher=fetch,evidence_dir=Path(temp))
+                out=subject.collect_dates([event],fetcher=fetch,evidence_dir=Path(temp))
                 fetch.assert_called_once()
+                self.assertEqual(out['events'],[])
+                self.assertEqual(out['implementationDateCount'],0)
+                self.assertEqual(out['excludedImplementationNotices'],[{'noticeId':event['id'],'reason':'f10_implementation_row_missing'}])
 
 
 if __name__=='__main__':unittest.main()

@@ -13,8 +13,7 @@ from unittest.mock import patch
 import part4_official_announcement_sync as sync
 
 
-def fixture():
-    aid = 'AN202609200000000001'
+def fixture(aid='AN202609200000000001'):
     event = sync.normalize_direct_event(
         sync.Stock('600001', '合成甲'),
         {'art_code': aid, 'notice_date': '2026-09-21',
@@ -80,12 +79,27 @@ class DateMaterializerTests(unittest.TestCase):
         event, row = fixture()
         conflicts = {'SECURITY_CODE': '600002', 'SECUCODE': '600001.HK',
                      'ASSIGN_OBJECT': 'H股股东', 'ASSIGN_PROGRESS': '预案',
-                     'NOTICE_DATE': '2026-09-20 00:00:00',
-                     'INFO_CODE': 'AN202609200000000002'}
+                     'NOTICE_DATE': '2026-09-20 00:00:00'}
         for field, value in conflicts.items():
             with self.subTest(field=field):
-                with self.assertRaisesRegex(ValueError, 'calendar_'):
+                with self.assertRaisesRegex(ValueError, 'calendar_implementation_identity_conflict'):
                     self.materialize([event], [{**row, field: value}])
+
+    def test_missing_f10_row_preserves_notice_and_only_dates_the_matched_notice(self):
+        unmatched, _ = fixture('AN202609200000000002')
+        matched, row = fixture()
+        result = self.materialize([unmatched, matched], [row])
+        self.assertIn(unmatched, result['events'])
+        self.assertIn(matched, result['events'])
+        self.assertEqual(len(result['events']), 5)
+        self.assertEqual(result['implementationDateCount'], 3)
+        self.assertEqual(result['missingDates'], [])
+        self.assertEqual(result['excludedImplementationNotices'], [
+            {'noticeId': unmatched['id'], 'reason': 'f10_implementation_row_missing'}])
+        self.assertEqual([(e['noticeId'], e['type'], e['date']) for e in result['events'] if 'noticeId' in e], [
+            (matched['id'], '股权登记日', '2026-09-28'),
+            (matched['id'], '除权除息日', '2026-09-29'),
+            (matched['id'], '派息日', '2026-10-09')])
 
     def test_proposals_and_cancelled_notices_never_gain_implementation_dates(self):
         event, row = fixture()
@@ -134,7 +148,7 @@ class DateMaterializerTests(unittest.TestCase):
 
     def test_duplicate_or_conflicting_version_in_one_batch_is_rejected(self):
         event, row = fixture()
-        for notices, rows in (([event, event], [row]), ([event], [row, row]),
+        for notices, rows in (([event, event], []), ([event, event], [row]), ([event], [row, row]),
                               ([event], [row, {**row, 'PAY_CASH_DATE': '2026-10-10'}])):
             with self.subTest(notices=len(notices), rows=len(rows)):
                 with self.assertRaisesRegex(ValueError, 'calendar_duplicate_event_id'):
@@ -187,15 +201,17 @@ class DateMaterializerTests(unittest.TestCase):
         self.assertEqual(result['excludedImplementationNotices'], [
             {'noticeId': event['id'], 'reason': 'explicit_preference_share_notice'}])
 
-    # Characterization checks below protect already-passing invariants; no
-    # production behavior was added after these tests.
-    def test_ambiguous_ordinary_and_preference_title_does_not_bypass_missing_evidence(self):
+    def test_mixed_share_title_without_f10_row_is_not_preference_only(self):
         event, _ = fixture()
         for title in ('合成甲:关于优先股及普通股股息派发实施公告',
                       '合成甲:关于境内优先股与A股实施公告'):
             with self.subTest(title=title):
-                with self.assertRaisesRegex(ValueError, 'calendar_implementation_row_missing'):
-                    self.materialize([{**event, 'title': title}], [])
+                notice = {**event, 'title': title}
+                result = self.materialize([notice], [])
+                self.assertEqual(result['events'], [notice])
+                self.assertEqual(result['implementationDateCount'], 0)
+                self.assertEqual(result['excludedImplementationNotices'], [
+                    {'noticeId': notice['id'], 'reason': 'f10_implementation_row_missing'}])
 
     def test_same_day_annual_and_interim_events_keep_separate_identities(self):
         event, row = fixture()

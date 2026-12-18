@@ -80,6 +80,29 @@ class ScanCoverage:
     error: str | None
 
 
+def notice_diagnostics(raw: object) -> dict[str, str]:
+    """Only reviewed literals may cross the child JSON and Actions log boundaries."""
+    if type(raw) is str and raw in {
+        'official_notice_subject_ambiguous', 'official_notice_security_identity_invalid',
+        'official_notice_window_mismatch', 'official_notice_row_invalid', 'official_notice_row_date_invalid',
+        'official_notice_local_io_failed', 'official_notice_transport_failed',
+        'official_notice_response_failed', 'official_notice_response_shape_invalid',
+        'official_notice_page_rows_invalid', 'official_notice_page_metadata_invalid',
+        'official_notice_page_metadata_changed', 'official_notice_page_cap_exceeded', 'page_cap_reached',
+        'official_notice_page_missing', 'official_notice_page_count_mismatch',
+        'official_notice_page_identifier_invalid', 'official_notice_pagination_duplicate_identifier',
+        'official_notice_pagination_repeated', 'official_notice_page_order_invalid',
+        'official_notice_cross_page_order_invalid',
+        'calendar_dates_incomplete', 'calendar_date_source_invalid', 'calendar_date_pagination_incomplete',
+        'calendar_date_identity_invalid', 'calendar_notice_binding_invalid', 'calendar_input_shape_invalid',
+        'calendar_source_date_invalid', 'calendar_source_date_conflict', 'calendar_implementation_row_missing',
+        'calendar_implementation_identity_conflict', 'calendar_report_period_invalid',
+        'calendar_report_period_conflict', 'calendar_duplicate_event_id',
+    }:
+        return {'rawCategory': raw}
+    return {}
+
+
 def canonical_json(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -391,13 +414,14 @@ def scan_stock(stock: Stock, window_start: date, window_end: date) -> tuple[list
                 if text_date is None:
                     raise SyncError("official_notice_row_date_invalid")
                 row_date = date.fromisoformat(text_date)
+                # After close the index may include tomorrow. Keep the row in
+                # pagination and ordering checks, not in this window's count.
+                page_dates.append(row_date)
+                if row_date - window_end == timedelta(days=1):
+                    continue
                 if not window_start <= row_date <= window_end:
                     raise SyncError("official_notice_window_mismatch")
-                page_dates.append(row_date)
-                if window_start <= row_date <= window_end:
-                    official_notice_count += 1
-                if not notice_belongs_to_stock(stock, raw):
-                    continue
+                official_notice_count += 1
                 event = normalize_direct_event(stock, raw, window_start, window_end)
                 if event is not None:
                     direct.append(event)
@@ -408,7 +432,7 @@ def scan_stock(stock: Stock, window_start: date, window_end: date) -> tuple[list
             if page_dates:
                 previous_page_oldest = page_dates[-1]
             if page == expected_pages:
-                if len(seen_art_codes) != declared_total_hits or official_notice_count != declared_total_hits:
+                if len(seen_art_codes) != declared_total_hits:
                     raise SyncError("official_notice_page_count_mismatch")
                 return direct, ScanCoverage(stock.code, page, True, None), official_notice_count
             page += 1
@@ -493,6 +517,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    raw_category = None
     try:
         if args.command == "init-writer":
             if args.window_start or args.window_end or args.dry_run or args.include_implementation_dates:
@@ -514,13 +539,24 @@ def main() -> int:
         worker, config, access_token = load_private_session()
         stocks = private_watchlist(worker, config, access_token)
         events, coverage, official_notice_count = scan_watchlist(stocks, window_start, window_end)
-        ensure_complete_coverage(stocks, coverage)
+        try:
+            ensure_complete_coverage(stocks, coverage)
+        except SyncError:
+            raw_category = next((item.error for item in coverage if item.error), None)
+            raise
         date_events = []
         if args.include_implementation_dates:
             from part4_date_sync import collect_dates
             try:
                 date_events = collect_dates(events)['events']
+            except SyncError as error:
+                if not notice_diagnostics(error.category):
+                    raise SyncError('part4_date_source_invalid') from error
+                raw_category = error.category
+                raise
             except (ValueError, TypeError, KeyError, OSError) as error:
+                if isinstance(error, ValueError) and len(error.args) == 1:
+                    raw_category = error.args[0]
                 raise SyncError('part4_date_source_invalid') from error
         summary = aggregate_summary(
             stocks,
@@ -598,7 +634,8 @@ def main() -> int:
         )
         return 0
     except SyncError as error:
-        print(json.dumps({"status": "error", "category": error.category}, ensure_ascii=False))
+        print(json.dumps({"status": "error", "category": error.category,
+                          **notice_diagnostics(raw_category)}, ensure_ascii=False))
         return 2
     except KeyboardInterrupt:
         print(json.dumps({"status": "error", "category": "cancelled"}, ensure_ascii=False))

@@ -76,6 +76,27 @@ class RefreshTests(unittest.TestCase):
     self.assertEqual(out.get('asOf'),None if changes else stamp)
     self.assertEqual(out['published'],changes.get('published',True))
     self.assertNotIn('asOf',m.run_stage('news',[],True))
+ def test_only_failed_notices_expose_safe_raw_category(self):
+  import io,subprocess
+  m=self.module()
+  for raw,allowed in [('official_notice_window_mismatch',True),('official_notice_subject_ambiguous',True),
+                      ('calendar_dates_incomplete',True),('calendar_dates_incomplete\nprivate',False),
+                      ('official_notice_private',False),([],False),(None,False)]:
+   def child(cmd,env):
+    failed=env['DASHBOARD_DIAGNOSTICS_STAGE']=='notices'
+    payload={'status':'error' if failed else 'ok','published':not failed,'rawCategory':raw}
+    if failed: payload['category']='official_notice_coverage_incomplete'
+    return subprocess.CompletedProcess(cmd,2 if failed else 0,json.dumps(payload),'private stderr')
+   with self.subTest(raw=raw),patch.dict(m.os.environ,{},clear=True),patch.object(m,'_run_child',side_effect=child),patch('sys.stderr',io.StringIO()) as err:
+    result=m.run_refresh(True)
+    self.assertEqual(result['status'],'error')
+    for name,stage in result['stages'].items():
+     expected=allowed and name=='notices'
+     self.assertEqual('rawCategory' in stage,expected)
+     if expected:self.assertEqual(stage['rawCategory'],raw)
+    suffix=f' raw={raw}' if allowed else ''
+    self.assertRegex(err.getvalue().splitlines()[0],r'^\[stage\] notices status=error category=invalid_data elapsed=\d+\.\ds'+suffix+'$')
+    self.assertNotIn('private',err.getvalue()+json.dumps(result))
  def test_only_retained_forward_exposes_whitelisted_step_and_raw(self):
   import io,subprocess
   m=self.module()

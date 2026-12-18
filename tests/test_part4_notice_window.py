@@ -28,6 +28,24 @@ class NoticeWindowTests(unittest.TestCase):
         self.assertFalse(coverage.complete)
         self.assertEqual(coverage.error, 'official_notice_window_mismatch')
 
+    def test_next_day_counts_for_pagination_only(self):
+        stock = m.Stock('000001', '合成标的')
+        today = {'art_code': 'AN202609290000000001', 'notice_date': '2026-09-29',
+                 'title': '合成分红公告', 'codes': [{'stock_code': stock.code}]}
+        tomorrow = dict(today, art_code='AN202609300000000002', notice_date='2026-09-30')
+        for rows, count, error in [
+            ([tomorrow, today], 1, None), ([tomorrow], 0, None),
+            ([dict(tomorrow, notice_date='2026-10-01')], 0, 'official_notice_window_mismatch'),
+            ([tomorrow, tomorrow], 0, 'official_notice_pagination_duplicate_identifier'),
+            ([today, tomorrow], 1, 'official_notice_cross_page_order_invalid'),
+        ]:
+            pages = [{'list': [r], 'total_hits': len(rows), 'page_size': 1} for r in rows]
+            with self.subTest(error=error, count=count), patch.object(m, 'fetch_notice_page', side_effect=pages):
+                events, coverage, actual = m.scan_stock(stock, date(2026, 8, 26), date(2026, 9, 29))
+                self.assertEqual((coverage.complete, coverage.error), (error is None, error))
+                self.assertEqual(actual, count)
+                self.assertEqual([e['date'] for e in events], ['2026-09-29'] * count)
+
     def test_other_consumers_keep_unbounded_request(self):
         with patch.object(m,'safe_curl_json',return_value={'success':1,'data':{'list':[]}}) as get:
             m.fetch_notice_page('000001',1)
@@ -76,6 +94,42 @@ class NoticeWindowTests(unittest.TestCase):
             self.assertEqual(m.main(),2,'a short middle page must not be reported complete')
             secret.assert_not_called();calls.assert_not_called()
         self.assertEqual(json.loads(output.getvalue())['status'],'error')
+
+    def test_failure_details_are_allowlisted_and_precede_writers(self):
+        stocks = [m.Stock('000001', '合成甲'), m.Stock('000002', '合成乙')]
+        private = 'official_notice_window_mismatch\nprivate'
+        cases = [('official_notice_subject_ambiguous', None), ('official_notice_window_mismatch', None),
+                 (private, None), (None, private), (None, m.SyncError(private)),
+                 (None, m.SyncError('official_notice_transport_failed')), (None, 'calendar_dates_incomplete'),
+                 (None, 'calendar_date_source_invalid'), (None, 'calendar_date_pagination_incomplete'),
+                 (None, 'calendar_date_identity_invalid'), (None, 'calendar_notice_binding_invalid')]
+        for first, calendar in cases:
+            errors = [first, 'official_notice_page_missing'] if first else [None, None]
+            coverage = [m.ScanCoverage(s.code, 1, not err, err) for s, err in zip(stocks, errors)]
+            with self.subTest(first=first, calendar=calendar), contextlib.ExitStack() as stack:
+                output = io.StringIO()
+                stack.enter_context(patch('sys.argv', ['sync', 'sync', '--from', '2026-09-01',
+                    '--to', '2026-09-30', '--include-implementation-dates']))
+                stack.enter_context(patch.object(m, 'load_private_session', return_value=(None, None, None)))
+                stack.enter_context(patch.object(m, 'private_watchlist', return_value=stocks))
+                stack.enter_context(patch.object(m, 'scan_watchlist', return_value=([], coverage, 0)))
+                failure = calendar if isinstance(calendar, m.SyncError) else ValueError(calendar)
+                dates = stack.enter_context(patch('part4_date_sync.collect_dates', side_effect=failure))
+                writer = stack.enter_context(patch.object(m, 'part4_writer_secret'))
+                rpc = stack.enter_context(patch.object(m, 'private_rpc'))
+                stack.enter_context(contextlib.redirect_stdout(output))
+                self.assertEqual(m.main(), 2)
+                self.assertEqual(dates.called, first is None)
+                writer.assert_not_called()
+                rpc.assert_not_called()
+                category = 'official_notice_coverage_incomplete' if first else 'part4_date_source_invalid'
+                raw = first or str(calendar)
+                if raw == 'official_notice_transport_failed':
+                    category = raw
+                expected = {'status': 'error', 'category': category}
+                if raw != private:
+                    expected['rawCategory'] = raw
+                self.assertEqual(json.loads(output.getvalue()), expected)
 
     def test_real_failures_remain_visible_and_never_write(self):
         stock = m.Stock("600036", "合成标的")

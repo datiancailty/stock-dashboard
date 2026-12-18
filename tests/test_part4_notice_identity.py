@@ -13,6 +13,19 @@ def raw():
             'codes':[{'stock_code':'600000','short_name':'合成甲'}]}
 
 class NoticeIdentityTests(unittest.TestCase):
+    def test_unrelated_multi_security_notice_does_not_block_a_dividend(self):
+        other = raw()
+        other['art_code'] = 'AN202609200000000002'
+        other['title'] = '合成甲：关联公司债券上市公告'
+        other['codes'].append({'stock_code': '600999', 'short_name': '合成乙'})
+        page = {'total_hits': 2, 'page_size': 100, 'list': [other, raw()]}
+        with patch.object(m, 'fetch_notice_page', return_value=page):
+            events, coverage, count = m.scan_watchlist([STOCK], START, END)
+        self.assertTrue(coverage[0].complete, coverage[0].error)
+        m.ensure_complete_coverage([STOCK], coverage)
+        self.assertEqual(count, 2)
+        self.assertEqual([e['id'] for e in events], ['eastmoney:' + raw()['art_code']])
+
     def test_wrong_or_absent_source_identity_makes_scan_incomplete(self):
         for codes in [None,[],[{'stock_code':'600999','short_name':'合成乙'}],'600000',[None]]:
             row=raw();row['codes']=codes

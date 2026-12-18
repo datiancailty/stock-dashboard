@@ -67,6 +67,9 @@ def run_stage(name,args,publish,*,access_token=None):
    old=datetime.fromisoformat(stamp.replace('Z','+00:00'))
    if old.tzinfo is None or old>datetime.now(BJ):raise ValueError()
   out={'status':'skipped' if retained else 'ok' if ok else 'error','category':category,'published':None if category=='forward_rpc_result_unknown' else published}
+  if name=='notices' and not ok:
+   from part4_official_announcement_sync import notice_diagnostics
+   out.update(notice_diagnostics(payload.get('rawCategory')))
   if retained:
    from personal_dividend_refresh_sync import forward_diagnostics
    out.update(retainedPrevious=True,retainedAsOf=stamp)
@@ -136,6 +139,8 @@ def run_refresh(publish=False,health_reporter=None):
   if category not in ('stage_timeout','stage_failed','stage_response_or_execution_failed','forward_rpc_result_unknown'):
    category=error_category(category)
   detail=''
+  if name=='notices' and 'rawCategory' in stage:
+   detail+=f" raw={stage['rawCategory']}"
   if name=='forward':
    if 'failedStep' in stage:detail+=f" step={stage['failedStep']}"
    if 'rawCategory' in stage:detail+=f" raw={stage['rawCategory']}"
